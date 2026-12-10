@@ -24,6 +24,19 @@ namespace RemoteUpdate
         }
         private void ButtonOk(object sender, RoutedEventArgs e)
         {
+            if (TextBoxScript.Text.Length > 32740)
+            {
+                MessageBox.Show(this, "The script is too long. The maximum length is 32740 characters.");
+                return;
+            }
+            System.Management.Automation.Language.Parser.ParseInput(TextBoxScript.Text,
+                out System.Management.Automation.Language.Token[] tokens,
+                out System.Management.Automation.Language.ParseError[] errors);
+            if (errors.Length != 0)
+            {
+                MessageBox.Show(this, errors[0].Message, Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
             this.DialogResult = true;
             this.Close();
         }

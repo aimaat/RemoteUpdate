@@ -519,8 +519,9 @@ namespace RemoteUpdate
             {
                 strTmpCredentials = "-Credential $Cred ";
             }
-            //string strScriptBlock = "$env:computername; Get-DnsClient; ipconfig";
-            startInfo.Arguments += "Invoke-Command " + strTmpCredentials + " -ComputerName " + QuotePowerShell(strTmpServername) + " { " + strScriptBlock + " }";
+            startInfo.EnvironmentVariables["REMOTEUPDATE_SCRIPT"] = strScriptBlock;
+            startInfo.Arguments += "$remoteScript = [scriptblock]::Create([string]$env:REMOTEUPDATE_SCRIPT); Remove-Item Env:REMOTEUPDATE_SCRIPT -ErrorAction SilentlyContinue; " +
+                "Invoke-Command " + strTmpCredentials + " -ComputerName " + QuotePowerShell(strTmpServername) + " -ScriptBlock $remoteScript";
             try
             {
                 PreparePowerShellProcess(startInfo, strTmpUsername, strTmpPassword);
