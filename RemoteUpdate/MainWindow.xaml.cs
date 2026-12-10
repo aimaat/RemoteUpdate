@@ -473,7 +473,6 @@ namespace RemoteUpdate
                 {
                     CreateGifImage("gifImage_" + list.Length, 710, 30 * ((list.Length + 1) - 1) + 29);
                 }
-                Worker.CreateBackgroundWorker(list.Length);
                 if (list.Length >= 3)
                 {
                     Application.Current.MainWindow.Height = 170 + list.Length * 30;
@@ -484,6 +483,7 @@ namespace RemoteUpdate
                 dtrow["Username"] = "";
                 dtrow["Password"] = "";
                 Global.TableRuntime.Rows.Add(dtrow);
+                Worker.CreateBackgroundWorker(list.Length);
             }
         }
         private void GetCredentials(object sender, RoutedEventArgs e)
@@ -497,7 +497,7 @@ namespace RemoteUpdate
         private bool GetPassword(bool bEncrypt, out string strCryptPassword)
         {
             Password AskPassword = new Password(bEncrypt);
-            if ((bool)AskPassword.ShowDialog())
+            if (AskPassword.ShowDialog() == true)
             {
                 strCryptPassword = AskPassword.PasswordBoxPassword.Password.ToString(Global.cultures);
                 return true;
@@ -584,7 +584,7 @@ namespace RemoteUpdate
             {
                 PSScript GetScript = new PSScript();
                 GetScript.ShowDialog();
-                if ((bool)GetScript.DialogResult)
+                if (GetScript.DialogResult == true)
                 {
                     strScriptBlock = GetScript.TextBoxScript.Text;
                 }
@@ -679,7 +679,7 @@ namespace RemoteUpdate
         {
             Fixit ShowFixit = new Fixit();
             ShowFixit.ShowDialog();
-            if ((bool)ShowFixit.DialogResult)
+            if (ShowFixit.DialogResult == true)
             {
                 if (Tasks.IsAdministrator())
                 {

@@ -7,6 +7,11 @@ namespace RemoteUpdate
     /// </summary>
     public partial class App : Application
     {
+        protected override void OnExit(ExitEventArgs e)
+        {
+            Worker.Stop();
+            base.OnExit(e);
+        }
         private static string[] Args;
         private void Application_Startup(object sender, StartupEventArgs e)
         {

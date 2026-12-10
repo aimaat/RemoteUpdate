@@ -1023,6 +1023,13 @@ return 'OK'
         }
         public static void LockAndWriteDataTable(System.Data.DataTable tmpTable, int line, string strColumn, string strValue, int iTimeout)
         {
+            var dispatcher = System.Windows.Application.Current.Dispatcher;
+            if (!dispatcher.CheckAccess())
+            {
+                if (!dispatcher.HasShutdownStarted)
+                    dispatcher.BeginInvoke(new Action(() => LockAndWriteDataTable(tmpTable, line, strColumn, strValue, iTimeout)));
+                return;
+            }
             if (Monitor.TryEnter(tmpTable.Rows.SyncRoot, iTimeout))
             {
                 try
@@ -1036,7 +1043,7 @@ return 'OK'
             }
             else
             {
-                WriteLogFile(1, "Locking of Table " + tmpTable.TableName.ToString(Global.cultures) + " in Row " + line + " and Column " + strColumn + " with value " + strValue + " failed.", true);
+                WriteLogFile(1, "Locking of Table " + tmpTable.TableName.ToString(Global.cultures) + " in Row " + line + " and Column " + strColumn + " failed.", true);
             }
         }
         public static string GetFinalRedirect(string url)

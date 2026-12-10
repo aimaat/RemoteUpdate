@@ -6,6 +6,8 @@ using System.Linq;
 using System.Management.Automation.Runspaces;
 using System.Net.NetworkInformation;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Controls;
 using System.Windows.Media;
 
@@ -13,6 +15,31 @@ namespace RemoteUpdate
 {
     class Worker
     {
+        private static readonly CancellationTokenSource Shutdown = new CancellationTokenSource();
+
+        public static void Stop()
+        {
+            Shutdown.Cancel();
+            Global.TimerUpdateGrid.Stop();
+        }
+
+        private static async Task MonitorAsync(Action tick, int delay, int interval)
+        {
+            try
+            {
+                await Task.Delay(delay, Shutdown.Token).ConfigureAwait(false);
+                while (!Shutdown.IsCancellationRequested)
+                {
+                    try { tick(); }
+                    catch (Exception error)
+                    {
+                        Tasks.WriteLogFile(2, "Monitoring failed: " + error.Message, true);
+                    }
+                    await Task.Delay(interval, Shutdown.Token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (Shutdown.IsCancellationRequested) { }
+        }
         public static void CreateBackgroundWorker(int line)
         {
             CreateBackgroundWorkerUptime(line);
@@ -24,10 +51,7 @@ namespace RemoteUpdate
         /// <param name="trline"></param>
         public static void CreateBackgroundWorkerUptime(int line)
         {
-            BackgroundWorker BgWUptimeTmp = new BackgroundWorker();
-            BgWUptimeTmp.DoWork += new DoWorkEventHandler((sender, e) => { BackgroundWorkerUptime(line); });
-            BgWUptimeTmp.RunWorkerAsync();
-            Global.ListBackgroundWorkerUptime.Add(BgWUptimeTmp);
+            _ = MonitorAsync(() => Uptime_Tick(line), 10000, 30000);
             Tasks.WriteLogFile(0, "BackgroundWorker Uptime for row " + (line + 1) + " created", true);
         }
         /// <summary>
@@ -36,22 +60,20 @@ namespace RemoteUpdate
         /// <param name="trline"></param>
         public static void CreateBackgroundWorkerPing(int line)
         {
-            BackgroundWorker BgWUptimeTmp = new BackgroundWorker();
-            BgWUptimeTmp.DoWork += new DoWorkEventHandler((sender, e) => { BackgroundWorkerPing(line); });
-            BgWUptimeTmp.RunWorkerAsync();
-            Global.ListBackgroundWorkerPing.Add(BgWUptimeTmp);
+            _ = MonitorAsync(() => Ping_Tick(line), 1000, 5000);
             Tasks.WriteLogFile(0, "BackgroundWorker Ping for row " + (line + 1) + " created", true);
         }
         public static void CreateBackgroundWorkerProcess()
         {
-            Global.BackgroundWorkerProcess.DoWork += new DoWorkEventHandler((sender, e) => { BackgroundWorkerProcess(); });
-            Global.BackgroundWorkerProcess.RunWorkerAsync();
+            _ = MonitorAsync(Process_Tick, 30000, 20000);
             Tasks.WriteLogFile(0, "BackgroundWorker Process created", true);
         }
         public static void Ping_Tick(int line)
         {
-            string strTmpIP = Global.TableRuntime.Rows[line]["IP"].ToString();
-            string strTmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString();
+            var row = ReadRow(line);
+            if (row == null) return;
+            string strTmpIP = row["IP"].ToString();
+            string strTmpServername = row["Servername"].ToString();
             if (strTmpIP.Length == 0 && strTmpServername.Length == 0)
             {
                 return;
@@ -81,30 +103,39 @@ namespace RemoteUpdate
             }
             catch (PingException ee)
             {
+                Tasks.LockAndWriteDataTable(Global.TableRuntime, line, "Ping", "false", 100);
                 Tasks.WriteLogFile(2, "Ping error with " + strTmpServername + "/" + strTmpIP + ": " + ee.Message, true);
                 return;
             }
         }
         public static void Uptime_Tick(int line)
         {
-            if (Global.TableRuntime.Rows[line]["IP"].ToString().Length == 0) { return; }
-            string strTmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString();
-            string strTmpUsername = Global.TableRuntime.Rows[line]["Username"].ToString();
-            string strTmpPassword = Global.TableRuntime.Rows[line]["Password"].ToString();
+            var row = ReadRow(line);
+            if (row == null || row["IP"].ToString().Length == 0) return;
+            string strTmpServername = row["Servername"].ToString();
+            string strTmpUsername = row["Username"].ToString();
+            string strTmpPassword = row["Password"].ToString();
             var sessionState = InitialSessionState.CreateDefault();
             using (var psRunspace = RunspaceFactory.CreateRunspace(sessionState))
             {
                 psRunspace.Open();
-                Pipeline pipeline = psRunspace.CreatePipeline();
+                using (Pipeline pipeline = psRunspace.CreatePipeline())
+                {
                 if (strTmpUsername.Length != 0 && strTmpPassword.Length != 0)
                 {
-                    pipeline.Commands.AddScript("$pass = ConvertTo-SecureString -AsPlainText '" + strTmpPassword + "' -Force;");
-                    pipeline.Commands.AddScript("$Cred = New-Object System.Management.Automation.PSCredential -ArgumentList '" + strTmpUsername + "',$pass;");
-                    pipeline.Commands.AddScript("Invoke-Command -Credential $Cred -ComputerName '" + strTmpServername + "' { (get-date) - (gcim Win32_OperatingSystem).LastBootUpTime };");
+                    using (var password = new System.Security.SecureString())
+                    {
+                        foreach (char character in strTmpPassword) password.AppendChar(character);
+                        password.MakeReadOnly();
+                        psRunspace.SessionStateProxy.SetVariable("Cred", new System.Management.Automation.PSCredential(strTmpUsername, password));
+                    }
+                    psRunspace.SessionStateProxy.SetVariable("TargetComputer", strTmpServername);
+                    pipeline.Commands.AddScript("Invoke-Command -Credential $Cred -ComputerName $TargetComputer { (get-date) - (gcim Win32_OperatingSystem).LastBootUpTime };");
                 }
                 else
                 {
-                    pipeline.Commands.AddScript("Invoke-Command -ComputerName '" + strTmpServername + "' { (get-date) - (gcim Win32_OperatingSystem).LastBootUpTime };");
+                    psRunspace.SessionStateProxy.SetVariable("TargetComputer", strTmpServername);
+                    pipeline.Commands.AddScript("Invoke-Command -ComputerName $TargetComputer { (get-date) - (gcim Win32_OperatingSystem).LastBootUpTime };");
                 }
                 try
                 {
@@ -124,20 +155,31 @@ namespace RemoteUpdate
                     Tasks.WriteLogFile(2, "Uptime check error with " + strTmpServername + ": " + ee.Message, true);
                     return;
                 }
+                }
             }
+        }
+        private static DataRow ReadRow(int line)
+        {
+            var dispatcher = System.Windows.Application.Current.Dispatcher;
+            if (Shutdown.IsCancellationRequested || dispatcher.HasShutdownStarted) return null;
+            return dispatcher.Invoke(() => line < Global.TableRuntime.Rows.Count
+                ? Global.TableRuntime.Copy().Rows[line] : null);
         }
         public static void Process_Tick()
         {
-            for (int ii = 0; ii < Global.TableRuntime.Rows.Count; ii++)
+            var dispatcher = System.Windows.Application.Current.Dispatcher;
+            if (Shutdown.IsCancellationRequested || dispatcher.HasShutdownStarted) return;
+            using (var snapshot = dispatcher.Invoke(() => Global.TableRuntime.Copy()))
+            for (int ii = 0; ii < snapshot.Rows.Count; ii++)
             {
-                string tmpPID = Global.TableRuntime.Rows[ii]["PID"].ToString();
+                string tmpPID = snapshot.Rows[ii]["PID"].ToString();
                 if (tmpPID.Length > 0)
                 {
                     if (tmpPID != "error" && tmpPID != "finished")
                     {
                         try
                         {
-                            Process tmpProcess = Process.GetProcessById(int.Parse(tmpPID, Global.cultures));
+                            using (Process tmpProcess = Process.GetProcessById(int.Parse(tmpPID, Global.cultures))) { }
                         }
                         catch (ArgumentException)
                         {
@@ -150,30 +192,15 @@ namespace RemoteUpdate
         }
         public static void BackgroundWorkerUptime(int line)
         {
-            System.Threading.Thread.Sleep(10 * 1000);
-            while (true)
-            {
-                Uptime_Tick(line);
-                System.Threading.Thread.Sleep(30 * 1000);  // Wait 30 seconds
-            }
+            CreateBackgroundWorkerUptime(line);
         }
         public static void BackgroundWorkerPing(int line)
         {
-            System.Threading.Thread.Sleep(1 * 1000);
-            while (true)
-            {
-                Ping_Tick(line);
-                System.Threading.Thread.Sleep(5 * 1000);  // Wait 5 seconds
-            }
+            CreateBackgroundWorkerPing(line);
         }
         public static void BackgroundWorkerProcess()
         {
-            System.Threading.Thread.Sleep(30 * 1000);
-            while (true)
-            {
-                Process_Tick();
-                System.Threading.Thread.Sleep(20 * 1000);  // Wait 20 seconds
-            }
+            CreateBackgroundWorkerProcess();
         }
         public static void TimerUpdateGrid_Tick(Grid GridMainWindow)
         {
