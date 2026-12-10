@@ -32,11 +32,11 @@ namespace RemoteUpdate
         }
         private static void VisibilityPropertyChanged(DependencyObject sender, DependencyPropertyChangedEventArgs e)
         {
-            if ((Visibility)e.NewValue == Visibility.Visible)
+            if ((Visibility)e.NewValue == Visibility.Visible && ((GifImage)sender).AutoStart)
             {
                 ((GifImage)sender).StartAnimation();
             }
-            else
+            else if ((Visibility)e.NewValue != Visibility.Visible)
             {
                 ((GifImage)sender).StopAnimation();
             }

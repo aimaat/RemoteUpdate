@@ -203,12 +203,6 @@ namespace RemoteUpdate
                     uptime.Content = row["Uptime"].ToString();
                 }
 
-                if (row["PID"].ToString() == "finished")
-                {
-                    Tasks.UpdateStatusGUI(line, "finished", grid);
-                    ((Button)controls["ButtonTime_" + suffix]).Content = "Fin " + DateTime.Now.ToString("HH:mm:ss", Global.cultures);
-                    row["PID"] = "";
-                }
             }
 
             controls["LabelUpdate"].Visibility = Global.bNewVersionOnline

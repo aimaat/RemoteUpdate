@@ -250,7 +250,7 @@ namespace RemoteUpdate
                 ItemsSource = Enumerable.Range(0, 100).ToArray(),
                 SelectedIndex = value,
                 Width = 42,
-                Height = 22,
+                Height = 20,
                 Margin = new Thickness(611, 29 + line * 30, 0, 0),
                 HorizontalAlignment = HorizontalAlignment.Left,
                 VerticalAlignment = VerticalAlignment.Top,
@@ -883,7 +883,7 @@ namespace RemoteUpdate
                     }
                     if (update)
                     {
-                        Tasks.OpenPowerShellUpdate(line, GridMainWindow, target, options);
+                        _ = Tasks.OpenPowerShellUpdate(line, GridMainWindow, target, options);
                     }
                     else
                     {
@@ -914,6 +914,171 @@ namespace RemoteUpdate
             HideTime(Int32.Parse((sender as Button).Name.Split('_')[1], Global.cultures));
         }
 
+        private bool orderedUpdatesRunning;
+
+        private static async System.Threading.Tasks.Task<T> AwaitRemoteReadAsync<T>(System.Threading.Tasks.Task<T> operation)
+        {
+            if (await System.Threading.Tasks.Task.WhenAny(operation, System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(60))).ConfigureAwait(true) != operation)
+            {
+                _ = operation.ContinueWith(task => Tasks.WriteLogFile(2, "Timed-out remote read failed: " + task.Exception.GetBaseException().Message),
+                    System.Threading.CancellationToken.None, System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted,
+                    System.Threading.Tasks.TaskScheduler.Default);
+                throw new TimeoutException();
+            }
+            return await operation.ConfigureAwait(true);
+        }
+
+        private async System.Threading.Tasks.Task<bool> InstallOrderedAsync(int line)
+        {
+            var row = Global.TableRuntime.Rows[line];
+            var serverBox = GridMainWindow.Children.OfType<TextBox>().First(item => item.Name == "TextBoxServer_" + line);
+            if (latestLookup.TryGetValue(line, out var lookup) && !lookup.IsCompleted)
+                await lookup.ConfigureAwait(true);
+            var target = new Tasks.ConnectionTarget(row, Global.TableSettings.Rows[0]["PSVirtualAccountName"].ToString());
+            if (!IsLoaded || target.Address.Length == 0 || serverBox.Text != target.Server)
+            {
+                Tasks.WriteLogFile(2, "Update preparation failed: no valid address for " + target.Server);
+                Tasks.UpdateStatusGUI(line, "error", GridMainWindow);
+                return false;
+            }
+            try
+            {
+                string failure = null;
+                bool ready = await System.Threading.Tasks.Task.Run(() => Tasks.CheckPSConnection(target)).ConfigureAwait(true);
+                if (!ready)
+                    ready = await System.Threading.Tasks.Task.Run(() => Tasks.CreatePSConnectionPrerequisites(target, out failure)).ConfigureAwait(true);
+                if (!ready || !IsLoaded || !target.Matches(row) || serverBox.Text != target.Server)
+                {
+                    Tasks.WriteLogFile(2, "Update preparation failed for " + target.Server + ": " + failure);
+                    Tasks.UpdateStatusGUI(line, "error", GridMainWindow);
+                    return false;
+                }
+                var options = Tasks.CaptureUpdateOptions(line, GridMainWindow, target, true);
+                return await Tasks.OpenPowerShellUpdate(line, GridMainWindow, target, options).ConfigureAwait(true);
+            }
+            catch (Exception error) when (error is System.Management.Automation.RuntimeException || error is InvalidOperationException ||
+                error is System.Security.Cryptography.CryptographicException || error is System.ComponentModel.Win32Exception || error is System.IO.IOException)
+            {
+                Tasks.WriteLogFile(2, "Ordered update failed for " + target.Server + ": " + error.Message);
+                Tasks.UpdateStatusGUI(line, "error", GridMainWindow);
+                return false;
+            }
+        }
+
+        private async System.Threading.Tasks.Task<bool> RestartOrderedAsync(int line)
+        {
+            var reboot = GridMainWindow.Children.OfType<CheckBox>().First(item => item.Name == "CheckboxReboot_" + line);
+            if (reboot.IsChecked != true) return true;
+            var row = Global.TableRuntime.Rows[line];
+            var target = new Tasks.ConnectionTarget(row, Global.TableSettings.Rows[0]["PSVirtualAccountName"].ToString());
+            try
+            {
+                Tasks.UpdateStatusGUI(line, "progress", GridMainWindow);
+                string pending = await AwaitRemoteReadAsync(System.Threading.Tasks.Task.Run(() => Tasks.AskPendingStatus(target))).ConfigureAwait(true);
+                if (pending == "clear")
+                {
+                    Tasks.WriteLogFile(0, "No reboot required for " + target.Server);
+                    Tasks.UpdateStatusGUI(line, "finished", GridMainWindow);
+                    return true;
+                }
+                if (pending != "pending")
+                {
+                    Tasks.WriteLogFile(2, "Could not determine whether a reboot is required for " + target.Server);
+                    Tasks.UpdateStatusGUI(line, "error", GridMainWindow);
+                    return false;
+                }
+                var previousBoot = await AwaitRemoteReadAsync(System.Threading.Tasks.Task.Run(() => Tasks.GetBootTime(target))).ConfigureAwait(true);
+                await System.Threading.Tasks.Task.Run(() => Tasks.ScheduleOrderedReboot(target)).ConfigureAwait(true);
+                var elapsed = System.Diagnostics.Stopwatch.StartNew();
+                while (IsLoaded && elapsed.Elapsed < TimeSpan.FromMinutes(30))
+                {
+                    await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(10)).ConfigureAwait(true);
+                    try
+                    {
+                        var currentBoot = await AwaitRemoteReadAsync(System.Threading.Tasks.Task.Run(() => Tasks.GetBootTime(target))).ConfigureAwait(true);
+                        if (currentBoot > previousBoot)
+                        {
+                            Tasks.UpdateStatusGUI(line, "finished", GridMainWindow);
+                            return true;
+                        }
+                    }
+                    catch (Exception error) when (error is System.Management.Automation.RuntimeException || error is InvalidOperationException || error is TimeoutException)
+                    {
+                        Tasks.WriteLogFile(0, "Waiting for " + target.Server + ": " + error.Message, true);
+                    }
+                }
+                Tasks.WriteLogFile(2, "Restart confirmation timed out for " + target.Server);
+            }
+            catch (Exception error) when (error is System.Management.Automation.RuntimeException || error is InvalidOperationException || error is TimeoutException)
+            {
+                Tasks.WriteLogFile(2, "Restart failed for " + target.Server + ": " + error.Message);
+            }
+            Tasks.UpdateStatusGUI(line, "error", GridMainWindow);
+            return false;
+        }
+
+        private async System.Threading.Tasks.Task RunOrderedUpdatesAsync(int[] lines, bool strictInstall)
+        {
+            if (lines.GroupBy(index => Global.TableRuntime.Rows[index]["Servername"].ToString().Trim(), StringComparer.OrdinalIgnoreCase)
+                .Any(group => group.Count() > 1))
+            {
+                MessageBox.Show(this, "Remove duplicate servers before starting ordered updates.");
+                return;
+            }
+            if (strictInstall && lines.Where(index => ReadBootorder(Global.TableRuntime.Rows[index]) > 0)
+                .Any(index => GridMainWindow.Children.OfType<CheckBox>().First(item => item.Name == "CheckboxReboot_" + index).IsChecked != true))
+            {
+                MessageBox.Show(this, "Enable Reboot for all ordered servers before using strict install order.");
+                return;
+            }
+            if (checkingRows.Count != 0 || Global.TableRuntime.Rows.Cast<System.Data.DataRow>()
+                .Any(row => int.TryParse(row["PID"].ToString(), out int ignored)))
+            {
+                MessageBox.Show(this, "Wait until the current server operations finish before starting ordered updates.");
+                return;
+            }
+            string arguments = Global.TableSettings.Rows[0]["PSWUCommands"].ToString();
+            if (System.Text.RegularExpressions.Regex.IsMatch(arguments, @"(?i)\b(auto|ignore)?reboot\b|\brestart\b"))
+            {
+                MessageBox.Show(this, "Remove reboot arguments from PS WU Commands before starting ordered updates.");
+                return;
+            }
+            orderedUpdatesRunning = true;
+            ServerGrid.IsEnabled = false;
+            bool failed = false;
+            try
+            {
+                var installations = new System.Collections.Generic.Dictionary<int, System.Threading.Tasks.Task<bool>>();
+                foreach (int line in lines.Where(index => !strictInstall || ReadBootorder(Global.TableRuntime.Rows[index]) == 0))
+                    installations.Add(line, InstallOrderedAsync(line));
+
+                var independent = lines.Where(index => ReadBootorder(Global.TableRuntime.Rows[index]) == 0)
+                    .Select(async index => await installations[index].ConfigureAwait(true) && await RestartOrderedAsync(index).ConfigureAwait(true)).ToArray();
+                bool orderedSuccess = true;
+                foreach (var group in lines.Where(index => ReadBootorder(Global.TableRuntime.Rows[index]) > 0)
+                    .GroupBy(index => ReadBootorder(Global.TableRuntime.Rows[index])).OrderBy(group => group.Key))
+                {
+                    int[] members = group.ToArray();
+                    if (strictInstall)
+                        foreach (int line in members) installations.Add(line, InstallOrderedAsync(line));
+                    bool[] installed = await System.Threading.Tasks.Task.WhenAll(members.Select(index => installations[index])).ConfigureAwait(true);
+                    if (installed.Any(success => !success)) { orderedSuccess = false; break; }
+                    bool[] restarted = await System.Threading.Tasks.Task.WhenAll(members.Select(RestartOrderedAsync)).ConfigureAwait(true);
+                    if (restarted.Any(success => !success)) { orderedSuccess = false; break; }
+                }
+                bool[] independentResults = await System.Threading.Tasks.Task.WhenAll(independent).ConfigureAwait(true);
+                await System.Threading.Tasks.Task.WhenAll(installations.Values).ConfigureAwait(true);
+                failed = !orderedSuccess || independentResults.Any(success => !success);
+            }
+            finally
+            {
+                ServerGrid.IsEnabled = true;
+                orderedUpdatesRunning = false;
+            }
+            if (failed)
+                MessageBox.Show(this, "Ordered updates stopped because an installation or restart failed. Check the log before continuing.");
+        }
+
         private async void ButtonStartClick(object sender, RoutedEventArgs e)
         {
             string strButtonLine = (sender as Button).Name.Split('_')[1];
@@ -934,6 +1099,15 @@ namespace RemoteUpdate
             }
             if (strButtonLine == "All")
             {
+                if (strButtonFunction == "Update" && bool.TryParse(Global.TableSettings.Rows[0]["StrictBootorder"].ToString(), out bool ordered) && ordered)
+                {
+                    int[] lines = Enumerable.Range(0, Global.TableRuntime.Rows.Count)
+                        .Where(index => GridMainWindow.Children.OfType<CheckBox>().First(item => item.Name == "CheckboxEnabled_" + index).IsChecked == true &&
+                            Global.TableRuntime.Rows[index]["Servername"].ToString().Length != 0).ToArray();
+                    bool strictInstall = bool.TryParse(Global.TableSettings.Rows[0]["StrictInstallorder"].ToString(), out bool strict) && strict;
+                    await RunOrderedUpdatesAsync(lines, strictInstall).ConfigureAwait(true);
+                    return;
+                }
                 var requests = new System.Collections.Generic.List<System.Threading.Tasks.Task>();
                 for (int ii = 0; ii < Global.TableRuntime.Rows.Count; ii++)
                 {
@@ -957,7 +1131,8 @@ namespace RemoteUpdate
         private async System.Threading.Tasks.Task ButtonClickedAsync(int line, string btnContent, string strScript, bool requireAddress = false)
         {
             string strTmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString().ToUpper(Global.cultures);
-            if (strTmpServername.Length == 0 || checkingRows.Contains(line))
+            if (strTmpServername.Length == 0 || checkingRows.Contains(line) ||
+                int.TryParse(Global.TableRuntime.Rows[line]["PID"].ToString(), out int ignored))
             {
                 return;
             }
@@ -1171,6 +1346,12 @@ namespace RemoteUpdate
 
         private void RemoteUpdate_Closing(object sender, System.ComponentModel.CancelEventArgs e)
         {
+            if (orderedUpdatesRunning)
+            {
+                e.Cancel = true;
+                MessageBox.Show(this, "Wait for ordered updates to finish before closing the application.");
+                return;
+            }
             if (savedConfiguration == null || savedConfiguration.SequenceEqual(CaptureConfiguration())) return;
             var choice = MessageBox.Show("There are unsaved changes. Do you want to save them?",
                 Properties.Resources.ResourceManager.GetString("UnsavedChangesTitle", Global.cultures), MessageBoxButton.YesNoCancel);

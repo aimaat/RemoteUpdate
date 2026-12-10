@@ -533,7 +533,7 @@ namespace RemoteUpdate
                 UpdateStatusGUI(line, "error", GridMainWindow);
             }
         }
-        public static ProcessStartInfo CaptureUpdateOptions(int line, Grid GridMainWindow, ConnectionTarget target)
+        public static ProcessStartInfo CaptureUpdateOptions(int line, Grid GridMainWindow, ConnectionTarget target, bool deferReboot = false)
         {
             string strTmpServername = target.Server;
             string strTmpUsername = target.Username;
@@ -568,9 +568,13 @@ namespace RemoteUpdate
             {
                 WUArguments += "-NotCategory Drivers ";
             }
-            if ((bool)GridMainWindow.Children.OfType<CheckBox>().Where(cb => cb.Name == "CheckboxReboot_" + line.ToString(Global.cultures)).FirstOrDefault().IsChecked)
+            if (!deferReboot && (bool)GridMainWindow.Children.OfType<CheckBox>().Where(cb => cb.Name == "CheckboxReboot_" + line.ToString(Global.cultures)).FirstOrDefault().IsChecked)
             {
                 WUArguments += "-AutoReboot ";
+            }
+            else if (deferReboot)
+            {
+                WUArguments += "-IgnoreReboot ";
             }
             if ((bool)GridMainWindow.Children.OfType<CheckBox>().Where(cb => cb.Name == "CheckboxMail_" + line.ToString(Global.cultures)).FirstOrDefault().IsChecked)
             {
@@ -587,44 +591,78 @@ namespace RemoteUpdate
             }
 
             string strWUArgument = "Install-WindowsUpdate -Verbose " + WUArguments + Global.TableSettings.Rows[0]["PSWUCommands"].ToString();
-            startInfo.Arguments += "Invoke-Command -ErrorAction Stop " + strTmpCredentials + "-ConfigurationName " + QuotePowerShell(strTmpVirtualAccount) + " -ComputerName " + QuotePowerShell(strTmpServername) + " { " + strWUArgument + " }";
+            startInfo.Arguments += "try { Invoke-Command -ErrorAction Stop " + strTmpCredentials + "-ConfigurationName " + QuotePowerShell(strTmpVirtualAccount) + " -ComputerName " + QuotePowerShell(strTmpServername) + " { $ErrorActionPreference = 'Stop'; " + strWUArgument + " }; exit 0 } catch { Write-Error $_; exit 1 }";
 
             PreparePowerShellProcess(startInfo, strTmpUsername, strTmpPassword);
             return startInfo;
         }
 
-        public static void OpenPowerShellUpdate(int line, Grid GridMainWindow, ConnectionTarget target, ProcessStartInfo startInfo)
+        public static System.Threading.Tasks.Task<bool> OpenPowerShellUpdate(int line, Grid GridMainWindow, ConnectionTarget target, ProcessStartInfo startInfo)
         {
+            var completion = new System.Threading.Tasks.TaskCompletionSource<bool>(System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
             string strTmpServername = target.Server;
             GridMainWindow.Children.OfType<Button>().Where(btn => btn.Name.Equals("ButtonTime_" + line.ToString(Global.cultures), StringComparison.Ordinal)).FirstOrDefault().Visibility = System.Windows.Visibility.Visible;
             GridMainWindow.Children.OfType<Button>().Where(btn => btn.Name.Equals("ButtonTime_" + line.ToString(Global.cultures), StringComparison.Ordinal)).FirstOrDefault().Content = DateTime.Now.ToString("HH:mm:ss", Global.cultures);
             GridMainWindow.Children.OfType<Button>().Where(btn => btn.Name.Equals("ButtonStart_" + line.ToString(Global.cultures), StringComparison.Ordinal)).FirstOrDefault().Visibility = System.Windows.Visibility.Hidden;
             try
             {
+                UpdateStatusGUI(line, "progress", GridMainWindow);
                 var process = Process.Start(startInfo);
                 string pid = process.Id.ToString(Global.cultures);
                 Global.TableRuntime.Rows[line]["PID"] = pid;
-                UpdateStatusGUI(line, "progress", GridMainWindow);
                 process.Exited += (sender, args) =>
                 {
-                    int exitCode;
-                    using (process) exitCode = process.ExitCode;
-                    GridMainWindow.Dispatcher.BeginInvoke(new Action(() =>
+                    try
                     {
-                        var row = Global.TableRuntime.Rows[line];
-                        if (row["PID"].ToString() != pid) return;
-                        if (!target.Matches(row))
+                        int exitCode;
+                        using (process) exitCode = process.ExitCode;
+                        GridMainWindow.Dispatcher.BeginInvoke(new Action(() =>
                         {
-                            row["PID"] = "";
-                            return;
-                        }
-                        row["PID"] = exitCode == 0 ? "finished" : "error";
-                        if (exitCode != 0)
-                        {
-                            WriteLogFile(2, "Update process for " + strTmpServername + " exited with code " + exitCode);
-                            UpdateStatusGUI(line, "error", GridMainWindow);
-                        }
-                    }));
+                            bool success = false;
+                            try
+                            {
+                                var row = Global.TableRuntime.Rows[line];
+                                if (row["PID"].ToString() != pid) return;
+                                if (!target.MatchesIdentity(row))
+                                {
+                                    row["PID"] = "error";
+                                    WriteLogFile(2, "Server identity changed while the update was running for " + strTmpServername);
+                                    UpdateStatusGUI(line, "error", GridMainWindow);
+                                    return;
+                                }
+                                if (exitCode == 0)
+                                {
+                                    row["PID"] = "";
+                                    UpdateStatusGUI(line, "finished", GridMainWindow);
+                                    GridMainWindow.Children.OfType<Button>().First(btn => btn.Name == "ButtonTime_" + line.ToString(Global.cultures)).Content =
+                                        "Fin " + DateTime.Now.ToString("HH:mm:ss", Global.cultures);
+                                    WriteLogFile(0, "Update process completed successfully for " + strTmpServername);
+                                    success = true;
+                                }
+                                else
+                                {
+                                    row["PID"] = "error";
+                                    WriteLogFile(2, "Update process for " + strTmpServername + " exited with code " + exitCode);
+                                    UpdateStatusGUI(line, "error", GridMainWindow);
+                                }
+                            }
+                            catch (Exception error) when (error is InvalidOperationException || error is ArgumentException ||
+                                error is IOException || error is IndexOutOfRangeException || error is NullReferenceException)
+                            {
+                                WriteLogFile(2, "Could not display the update result for " + strTmpServername + ": " + error.Message);
+                            }
+                            finally
+                            {
+                                completion.TrySetResult(success);
+                            }
+                        }));
+                    }
+                    catch (Exception error) when (error is InvalidOperationException || error is ArgumentException ||
+                        error is System.ComponentModel.Win32Exception)
+                    {
+                        WriteLogFile(2, "Could not read the update result for " + strTmpServername + ": " + error.Message);
+                        completion.TrySetResult(false);
+                    }
                 };
                 process.EnableRaisingEvents = true;
                 WriteLogFile(0, "Update started on " + strTmpServername);
@@ -634,67 +672,75 @@ namespace RemoteUpdate
                 Global.TableRuntime.Rows[line]["PID"] = "error";
                 WriteLogFile(2, "Update could not start: " + error.Message);
                 UpdateStatusGUI(line, "error", GridMainWindow);
+                completion.TrySetResult(false);
+            }
+            return completion.Task;
+        }
+
+        internal static DateTime GetBootTime(ConnectionTarget target)
+        {
+            using (var runspace = RunspaceFactory.CreateRunspace(InitialSessionState.CreateDefault()))
+            {
+                runspace.Open();
+                using (var pipeline = runspace.CreatePipeline())
+                {
+                    ConfigureRemotePipeline(pipeline, target.Server, target.Username, target.Password,
+                        "(Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime.ToUniversalTime().Ticks");
+                    var results = pipeline.Invoke();
+                    if (results.Count != 1 || !long.TryParse(results[0].ToString(), out long ticks))
+                        throw new InvalidOperationException();
+                    return new DateTime(ticks, DateTimeKind.Utc);
+                }
             }
         }
         public static string AskPendingStatus(ConnectionTarget target)
         {
             string strScriptBlock = @"
+$ErrorActionPreference = 'Stop'
 function Test-RegistryKey {
-    param
-    (
-        [string]$Key
-    )
-    $ErrorActionPreference = 'Stop'
-    if (Get-Item -Path $Key -ErrorAction Ignore) {
-        $true
-    }
+    param([string]$Key)
+    $item = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($Key)
+    if ($null -eq $item) { return $false }
+    $item.Dispose()
+    return $true
+}
+function Get-RegistryValue {
+    param([string]$Key, [string]$Name)
+    $item = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($Key)
+    if ($null -eq $item) { return $null }
+    try { return $item.GetValue($Name, $null) }
+    finally { $item.Dispose() }
 }
 function Test-RegistryValue {
-    param
-    (
-        [string]$Key,
-        [string]$Value
-    )
-    $ErrorActionPreference = 'Stop'
-    if (Get-ItemProperty -Path $Key -Name $Value -ErrorAction Ignore) {
-        $true
-    }
-}
-function Test-RegistryValueNotNull {
-    param
-    (
-        [string]$Key,
-        [string]$Value
-    )
-    $ErrorActionPreference = 'Stop'
-    if (($regVal = Get-ItemProperty -Path $Key -Name $Value -ErrorAction Ignore) -and $regVal.($Value)) {
-        $true
-    }
+    param([string]$Key, [string]$Name)
+    $item = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($Key)
+    if ($null -eq $item) { return $false }
+    try { return $item.GetValueNames() -contains $Name }
+    finally { $item.Dispose() }
 }
 $tests = @(
-    { Test-RegistryKey -Key 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending' }
-    { Test-RegistryKey -Key 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootInProgress' }
-    { Test-RegistryKey -Key 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired' }
-    { Test-RegistryKey -Key 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Component Based Servicing\PackagesPending' }
-    { Test-RegistryKey -Key 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\PostRebootReporting' }
-    { Test-RegistryValueNotNull -Key 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Value 'PendingFileRenameOperations' }
-    { Test-RegistryValueNotNull -Key 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Value 'PendingFileRenameOperations2' }
-    { 
-        'HKLM:\SOFTWARE\Microsoft\Updates' | ?{ test-path $_ -PathType Container } | %{            
-            (Get-ItemProperty -Path $_ -Name 'UpdateExeVolatile' | Select-Object -ExpandProperty UpdateExeVolatile) -ne 0 
-        }
-    }
-    { Test-RegistryValue -Key 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce' -Value 'DVDRebootSignal' }
-    { Test-RegistryKey -Key 'HKLM:\SOFTWARE\Microsoft\ServerManager\CurrentRebootAttemps' }
-    { Test-RegistryValue -Key 'HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon' -Value 'JoinDomain' }
-    { Test-RegistryValue -Key 'HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon' -Value 'AvoidSpnSet' }
+    { Test-RegistryKey 'SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending' }
+    { Test-RegistryKey 'SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootInProgress' }
+    { Test-RegistryKey 'SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired' }
+    { Test-RegistryKey 'SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\PackagesPending' }
+    { Test-RegistryKey 'SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\PostRebootReporting' }
+    { [bool](Get-RegistryValue 'SYSTEM\CurrentControlSet\Control\Session Manager' 'PendingFileRenameOperations') }
+    { [bool](Get-RegistryValue 'SYSTEM\CurrentControlSet\Control\Session Manager' 'PendingFileRenameOperations2') }
+    { $value = Get-RegistryValue 'SOFTWARE\Microsoft\Updates' 'UpdateExeVolatile'; $null -ne $value -and $value -ne 0 }
+    { Test-RegistryValue 'SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce' 'DVDRebootSignal' }
+    { Test-RegistryKey 'SOFTWARE\Microsoft\ServerManager\CurrentRebootAttempts' }
+    { Test-RegistryValue 'SYSTEM\CurrentControlSet\Services\Netlogon' 'JoinDomain' }
+    { Test-RegistryValue 'SYSTEM\CurrentControlSet\Services\Netlogon' 'AvoidSpnSet' }
     {
-        ( 'HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName\ActiveComputerName' | ?{ test-path $_ } | %{ (Get-ItemProperty -Path $_ ).ComputerName } ) -ne 
-        ( 'HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName' | ?{ test-path $_ } | %{ (Get-ItemProperty -Path $_ ).ComputerName } )
+        $active = Get-RegistryValue 'SYSTEM\CurrentControlSet\Control\ComputerName\ActiveComputerName' 'ComputerName'
+        $configured = Get-RegistryValue 'SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName' 'ComputerName'
+        $null -ne $active -and $null -ne $configured -and $active -ne $configured
     }
     {
-        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Services\Pending' | Where-Object { 
-            (Test-Path $_) -and (Get-ChildItem -Path $_) } | ForEach-Object { $true }
+        $item = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Services\Pending')
+        if ($null -eq $item) { return $false }
+        try { return $item.SubKeyCount -gt 0 }
+        finally { $item.Dispose() }
     }
 )
 foreach ($test in $tests) {
@@ -1264,6 +1310,7 @@ try {
             {
                 Uri UriImage = new Uri(@"pack://application:,,,/Pictures/error.gif", UriKind.Absolute);
                 GifImage tmpGifImage = GridMainWindow.Children.OfType<GifImage>().Where(gif => gif.Name.Equals("gifImage_" + line.ToString(Global.cultures), StringComparison.Ordinal)).FirstOrDefault();
+                tmpGifImage.StopAnimation();
                 tmpGifImage.Source = new System.Windows.Media.Imaging.BitmapImage(UriImage);
                 tmpGifImage.Visibility = System.Windows.Visibility.Visible;
             }
@@ -1280,12 +1327,14 @@ try {
             {
                 Uri UriImage = new Uri(@"pack://application:,,,/Pictures/restart.gif", UriKind.Absolute);
                 GifImage tmpGifImage = GridMainWindow.Children.OfType<GifImage>().Where(gif => gif.Name.Equals("gifImage_" + line.ToString(Global.cultures), StringComparison.Ordinal)).FirstOrDefault();
+                tmpGifImage.StopAnimation();
                 tmpGifImage.Source = new System.Windows.Media.Imaging.BitmapImage(UriImage);
                 tmpGifImage.Visibility = System.Windows.Visibility.Visible;
             }
             else if (strStatus == "clear")
             {
                 GifImage tmpGifImage = GridMainWindow.Children.OfType<GifImage>().Where(gif => gif.Name.Equals("gifImage_" + line.ToString(Global.cultures), StringComparison.Ordinal)).FirstOrDefault();
+                tmpGifImage.StopAnimation();
                 tmpGifImage.Visibility = System.Windows.Visibility.Hidden;
             }
             else
@@ -1303,6 +1352,20 @@ try {
                     ConfigureRemotePipeline(pipeline, target.Server, target.Username, target.Password, "Restart-Computer -Force");
                     pipeline.Invoke();
                     WriteLogFile(0, "Restart requested for " + target.Server);
+                }
+            }
+        }
+        internal static void ScheduleOrderedReboot(ConnectionTarget target)
+        {
+            using (var runspace = RunspaceFactory.CreateRunspace(InitialSessionState.CreateDefault()))
+            {
+                runspace.Open();
+                using (var pipeline = runspace.CreatePipeline())
+                {
+                    ConfigureRemotePipeline(pipeline, target.Server, target.Username, target.Password,
+                        "& (Join-Path $env:SystemRoot 'System32\\shutdown.exe') /r /t 5 /f; if ($LASTEXITCODE -ne 0) { throw 'Failed to schedule restart.' }");
+                    pipeline.Invoke();
+                    WriteLogFile(0, "Ordered restart scheduled for " + target.Server);
                 }
             }
         }

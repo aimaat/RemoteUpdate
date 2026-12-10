@@ -5,7 +5,7 @@
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:local="clr-namespace:RemoteUpdate"
         mc:Ignorable="d"
-        Title="RemoteUpdate" Height="440" Width="893" MinHeight="240" MinWidth="420"
+        Title="RemoteUpdate" Height="440" Width="902" MinHeight="240" MinWidth="420"
         Background="#FFF4F6FA" Foreground="#FF263449" FontFamily="Segoe UI" FontSize="12"
         ResizeMode="CanResize" WindowStartupLocation="CenterScreen" Icon="Pictures\RemoteUpdate.png" Closing="RemoteUpdate_Closing">
     <ScrollViewer x:Name="ServerScrollViewer" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
