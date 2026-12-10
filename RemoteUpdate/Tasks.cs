@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Management.Automation.Runspaces;
+using System.Management.Automation;
+using System.Security;
 using System.Net;
 using System.Net.Mail;
 using System.Security.Cryptography;
@@ -19,6 +21,32 @@ namespace RemoteUpdate
     class Tasks
     {
         private static readonly object LogSync = new object();
+        private static string QuotePowerShell(string value)
+        {
+            return "'" + value.Replace("'", "''") + "'";
+        }
+
+        private static void ConfigureRemotePipeline(Pipeline pipeline, string server, string username,
+            string password, string script, string configuration = null)
+        {
+            var command = new Command("Invoke-Command");
+            command.Parameters.Add("ComputerName", server);
+            command.Parameters.Add("ScriptBlock", ScriptBlock.Create(script));
+            command.Parameters.Add("ErrorAction", ActionPreference.Stop);
+            if (!string.IsNullOrEmpty(configuration))
+                command.Parameters.Add("ConfigurationName", configuration);
+            if (!string.IsNullOrEmpty(username) && !string.IsNullOrEmpty(password))
+            {
+                using (var securePassword = new SecureString())
+                {
+                    foreach (char character in password) securePassword.AppendChar(character);
+                    securePassword.MakeReadOnly();
+                    command.Parameters.Add("Credential", new PSCredential(username, securePassword.Copy()));
+                }
+            }
+            pipeline.Commands.Add(command);
+        }
+
         public static string Encrypt(string clearText, string strServername, string EncryptionKey)
         {
             try
@@ -107,16 +135,7 @@ namespace RemoteUpdate
                 string tmpPassword = Global.TableRuntime.Rows[line]["Password"].ToString();
                 string tmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString();
 
-                if (tmpUsername.Length != 0 && tmpPassword.Length != 0)
-                {
-                    pipeline.Commands.AddScript("$pass = ConvertTo-SecureString -AsPlainText '" + tmpPassword + "' -Force;");
-                    pipeline.Commands.AddScript("$Cred = New-Object System.Management.Automation.PSCredential -ArgumentList '" + tmpUsername + "',$pass;");
-                    pipeline.Commands.AddScript("Invoke-Command -Credential $Cred -ComputerName " + tmpServername + " -ConfigurationName VirtualAccount { Get-WUApiVersion | Select-Object PSWindowsUpdate };");
-                }
-                else
-                {
-                    pipeline.Commands.AddScript("Invoke-Command -ComputerName " + tmpServername + " -ConfigurationName VirtualAccount { Get-WUApiVersion | Select-Object PSWindowsUpdate };");
-                }
+                ConfigureRemotePipeline(pipeline, tmpServername, tmpUsername, tmpPassword, "Get-WUApiVersion | Select-Object PSWindowsUpdate", Global.TableSettings.Rows[0]["PSVirtualAccountName"].ToString());
                 try
                 {
                     var exResults = pipeline.Invoke();
@@ -131,7 +150,7 @@ namespace RemoteUpdate
                         returnValue = false;
                     }
                 }
-                catch (PSSnapInException ee)
+                catch (RuntimeException ee)
                 {
                     WriteLogFile(2, "Connection to " + tmpServername.ToUpper(Global.cultures) + " failed: " + ee.Message);
                     returnValue = false;
@@ -191,16 +210,7 @@ namespace RemoteUpdate
                 string tmpUsername = Global.TableRuntime.Rows[line]["Username"].ToString();
                 string tmpPassword = Global.TableRuntime.Rows[line]["Password"].ToString();
                 string tmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString();
-                if (tmpUsername.Length != 0 && tmpPassword.Length != 0)
-                {
-                    pipeline.Commands.AddScript("$pass = ConvertTo-SecureString -AsPlainText '" + tmpPassword + "' -Force;");
-                    pipeline.Commands.AddScript("$Cred = New-Object System.Management.Automation.PSCredential -ArgumentList '" + tmpUsername + "',$pass;");
-                    pipeline.Commands.AddScript("Invoke-Command -Credential $Cred -ComputerName " + tmpServername + " { };");
-                }
-                else
-                {
-                    pipeline.Commands.AddScript("Invoke-Command -ComputerName " + tmpServername + " { };");
-                }
+                ConfigureRemotePipeline(pipeline, tmpServername, tmpUsername, tmpPassword, "$null = $env:COMPUTERNAME");
                 try
                 {
                     var exResults = pipeline.Invoke();
@@ -215,7 +225,7 @@ namespace RemoteUpdate
                         returnValue = false;
                     }
                 }
-                catch (PSSnapInException ee)
+                catch (RuntimeException ee)
                 {
                     WriteLogFile(2, "Wrong credentials or access rights for " + tmpServername.ToUpper(Global.cultures) + ": " + ee.Message);
                     returnValue = false;
@@ -235,16 +245,7 @@ namespace RemoteUpdate
                 string tmpPassword = Global.TableRuntime.Rows[line]["Password"].ToString();
                 string tmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString();
                 string tmpCommand = "Get-PackageProvider | Where {  $_.Name -eq 'NuGet' -and $_.Version -ge [version]('2.8.5.201') }";
-                if (tmpUsername.Length != 0 && tmpPassword.Length != 0)
-                {
-                    pipeline.Commands.AddScript("$pass = ConvertTo-SecureString -AsPlainText '" + tmpPassword + "' -Force;");
-                    pipeline.Commands.AddScript("$Cred = New-Object System.Management.Automation.PSCredential -ArgumentList '" + tmpUsername + "',$pass;");
-                    pipeline.Commands.AddScript("Invoke-Command -Credential $Cred -ComputerName " + tmpServername + " { " + tmpCommand + " };");
-                }
-                else
-                {
-                    pipeline.Commands.AddScript("Invoke-Command -ComputerName " + tmpServername + " { " + tmpCommand + " };");
-                }
+                ConfigureRemotePipeline(pipeline, tmpServername, tmpUsername, tmpPassword, tmpCommand);
                 try
                 {
                     var exResults = pipeline.Invoke();
@@ -259,7 +260,7 @@ namespace RemoteUpdate
                         returnValue = false;
                     }
                 }
-                catch (PSSnapInException ee)
+                catch (RuntimeException ee)
                 {
                     WriteLogFile(2, "Package Provider NuGet is not installed on " + tmpServername.ToUpper(Global.cultures) + ": " + ee.Message);
                     returnValue = false;
@@ -279,16 +280,7 @@ namespace RemoteUpdate
                 string tmpPassword = Global.TableRuntime.Rows[line]["Password"].ToString();
                 string tmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString();
                 string tmpCommand = "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force";
-                if (tmpUsername.Length != 0 && tmpPassword.Length != 0)
-                {
-                    pipeline.Commands.AddScript("$pass = ConvertTo-SecureString -AsPlainText '" + tmpPassword + "' -Force;");
-                    pipeline.Commands.AddScript("$Cred = New-Object System.Management.Automation.PSCredential -ArgumentList '" + tmpUsername + "',$pass;");
-                    pipeline.Commands.AddScript("Invoke-Command -Credential $Cred -ComputerName " + tmpServername + " { " + tmpCommand + " };");
-                }
-                else
-                {
-                    pipeline.Commands.AddScript("Invoke-Command -ComputerName " + tmpServername + " { " + tmpCommand + " }");
-                }
+                ConfigureRemotePipeline(pipeline, tmpServername, tmpUsername, tmpPassword, tmpCommand);
                 try
                 {
                     var exResults = pipeline.Invoke();
@@ -303,7 +295,7 @@ namespace RemoteUpdate
                         returnValue = false;
                     }
                 }
-                catch (PSSnapInException ee)
+                catch (RuntimeException ee)
                 {
                     WriteLogFile(2, "Package Provider NuGet could not be installed on " + tmpServername.ToUpper(Global.cultures) + ": " + ee.Message);
                     returnValue = false;
@@ -323,16 +315,7 @@ namespace RemoteUpdate
                 string tmpPassword = Global.TableRuntime.Rows[line]["Password"].ToString();
                 string tmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString();
                 string tmpCommand = "Get-Module -ListAvailable -Name PSWindowsUpdate  | Where { $_.Version -ge [version]('2.1.1.2') }";
-                if (tmpUsername.Length != 0 && tmpPassword.Length != 0)
-                {
-                    pipeline.Commands.AddScript("$pass = ConvertTo-SecureString -AsPlainText '" + tmpPassword + "' -Force;");
-                    pipeline.Commands.AddScript("$Cred = New-Object System.Management.Automation.PSCredential -ArgumentList '" + tmpUsername + "',$pass;");
-                    pipeline.Commands.AddScript("Invoke-Command -Credential $Cred -ComputerName " + tmpServername + " { " + tmpCommand + " };");
-                }
-                else
-                {
-                    pipeline.Commands.AddScript("Invoke-Command -ComputerName " + tmpServername + " { " + tmpCommand + " };");
-                }
+                ConfigureRemotePipeline(pipeline, tmpServername, tmpUsername, tmpPassword, tmpCommand);
                 try
                 {
                     var exResults = pipeline.Invoke();
@@ -347,7 +330,7 @@ namespace RemoteUpdate
                         returnValue = false;
                     }
                 }
-                catch (PSSnapInException ee)
+                catch (RuntimeException ee)
                 {
                     WriteLogFile(2, "Module PSWindowsUpdate is not installed on " + tmpServername.ToUpper(Global.cultures) + ": " + ee.Message);
                     returnValue = false;
@@ -367,16 +350,7 @@ namespace RemoteUpdate
                 string tmpPassword = Global.TableRuntime.Rows[line]["Password"].ToString();
                 string tmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString();
                 string tmpCommand = "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Install-Module PSWindowsUpdate -MinimumVersion 2.1.1.2 -Force";
-                if (tmpUsername.Length != 0 && tmpPassword.Length != 0)
-                {
-                    pipeline.Commands.AddScript("$pass = ConvertTo-SecureString -AsPlainText '" + tmpPassword + "' -Force;");
-                    pipeline.Commands.AddScript("$Cred = New-Object System.Management.Automation.PSCredential -ArgumentList '" + tmpUsername + "',$pass;");
-                    pipeline.Commands.AddScript("Invoke-Command -Credential $Cred -ComputerName " + tmpServername + " { " + tmpCommand + " };");
-                }
-                else
-                {
-                    pipeline.Commands.AddScript("Invoke-Command -ComputerName " + tmpServername + " { " + tmpCommand + " }");
-                }
+                ConfigureRemotePipeline(pipeline, tmpServername, tmpUsername, tmpPassword, tmpCommand);
                 try
                 {
                     var exResults = pipeline.Invoke();
@@ -391,7 +365,7 @@ namespace RemoteUpdate
                         returnValue = false;
                     }
                 }
-                catch (PSSnapInException ee)
+                catch (RuntimeException ee)
                 {
                     WriteLogFile(2, "Module PSWindowsUpdate could not be installed on " + tmpServername.ToUpper(Global.cultures) + ": " + ee.Message);
                     returnValue = false;
@@ -411,17 +385,8 @@ namespace RemoteUpdate
                 string tmpPassword = Global.TableRuntime.Rows[line]["Password"].ToString();
                 string tmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString();
                 string tmpVirtualAccount = Global.TableSettings.Rows[0]["PSVirtualAccountName"].ToString();
-                string tmpCommand = "";
-                if (tmpUsername.Length != 0 && tmpPassword.Length != 0)
-                {
-                    pipeline.Commands.AddScript("$pass = ConvertTo-SecureString -AsPlainText '" + tmpPassword + "' -Force;");
-                    pipeline.Commands.AddScript("$Cred = New-Object System.Management.Automation.PSCredential -ArgumentList '" + tmpUsername + "',$pass;");
-                    pipeline.Commands.AddScript("Invoke-Command -Credential $Cred -ComputerName " + tmpServername + " { " + tmpCommand + " };");
-                }
-                else
-                {
-                    pipeline.Commands.AddScript("Invoke-Command -ComputerName " + tmpServername + " { " + tmpCommand + " };");
-                }
+                string tmpCommand = "Get-PSSessionConfiguration -Name " + QuotePowerShell(tmpVirtualAccount) + " -ErrorAction SilentlyContinue;";
+                ConfigureRemotePipeline(pipeline, tmpServername, tmpUsername, tmpPassword, tmpCommand);
                 try
                 {
                     var exResults = pipeline.Invoke();
@@ -436,7 +401,7 @@ namespace RemoteUpdate
                         returnValue = false;
                     }
                 }
-                catch (PSSnapInException ee)
+                catch (RuntimeException ee)
                 {
                     WriteLogFile(2, "Powershell VirtualAccount \"" + tmpVirtualAccount + "\" does not exist on " + tmpServername.ToUpper(Global.cultures) + ": " + ee.Message);
                     returnValue = false;
@@ -457,23 +422,14 @@ namespace RemoteUpdate
                 string tmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString();
                 string tmpVirtualAccount = Global.TableSettings.Rows[0]["PSVirtualAccountName"].ToString();
                 string tmpCommand = "New-PSSessionConfigurationFile -RunAsVirtualAccount -Path .\\" + tmpVirtualAccount + ".pssc; Register-PSSessionConfiguration -Name '" + tmpVirtualAccount + "' -Path .\\" + tmpVirtualAccount + ".pssc -Force;";
-                if (tmpUsername.Length != 0 && tmpPassword.Length != 0)
-                {
-                    pipeline.Commands.AddScript("$pass = ConvertTo-SecureString -AsPlainText '" + tmpPassword + "' -Force;");
-                    pipeline.Commands.AddScript("$Cred = New-Object System.Management.Automation.PSCredential -ArgumentList '" + tmpUsername + "',$pass;");
-                    pipeline.Commands.AddScript("Invoke-Command -Credential $Cred -ComputerName " + tmpServername + " { " + tmpCommand + " };");
-                }
-                else
-                {
-                    pipeline.Commands.AddScript("Invoke-Command -ComputerName " + tmpServername + " { " + tmpCommand + " }");
-                }
+                ConfigureRemotePipeline(pipeline, tmpServername, tmpUsername, tmpPassword, tmpCommand);
                 try
                 {
                     var exResults = pipeline.Invoke();
                     WriteLogFile(0, "Powershell VirtualAccount \"" + tmpVirtualAccount + "\" was created on " + tmpServername.ToUpper(Global.cultures));
                     returnValue = true;
                 }
-                catch (PSSnapInException ee)
+                catch (RuntimeException ee)
                 {
                     WriteLogFile(2, "Powershell VirtualAccount \"" + tmpVirtualAccount + "\" could not be created on " + tmpServername.ToUpper(Global.cultures) + ": " + ee.Message);
                     returnValue = false;
@@ -769,7 +725,25 @@ return 'OK'
         }
         public static bool WriteTableToXML(System.Data.DataTable saveTable, string xmlFilename)
         {
-            saveTable.WriteXml(xmlFilename, System.Data.XmlWriteMode.WriteSchema);
+            string destination = Path.GetFullPath(xmlFilename);
+            string temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                saveTable.WriteXml(temporary, System.Data.XmlWriteMode.WriteSchema);
+                if (File.Exists(destination)) File.Replace(temporary, destination, null);
+                else File.Move(temporary, destination);
+            }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+            {
+                WriteLogFile(2, "Could not save " + xmlFilename + ": " + error.Message);
+                return false;
+            }
+            finally
+            {
+                try { if (File.Exists(temporary)) File.Delete(temporary); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
             WriteLogFile(0, xmlFilename + " successfully saved");
             return true;
         }
@@ -997,6 +971,12 @@ return 'OK'
         }
         public static bool SendTestMail(string strSMTPServer, string strSMTPPort, string strMailFrom, string strMailTo)
         {
+            int port;
+            if (!int.TryParse(strSMTPPort, out port) || port < 1 || port > 65535)
+            {
+                WriteLogFile(2, "Invalid SMTP port.");
+                return false;
+            }
             try
             {
                 using (MailMessage mail = new MailMessage())
@@ -1007,7 +987,7 @@ return 'OK'
                     mail.Body = "This is a Test Mail from RemoteUpdate to check if the SMTP Settings are OK.";
                     using (SmtpClient SmtpServer = new SmtpClient(strSMTPServer))
                     {
-                        SmtpServer.Port = int.Parse(strSMTPPort, Global.cultures);
+                        SmtpServer.Port = port;
                         SmtpServer.Timeout = 1000;
                         SmtpServer.Send(mail);
                         Tasks.WriteLogFile(0, "Test Mail was sent to " + strMailTo);
@@ -1017,6 +997,11 @@ return 'OK'
             catch (SmtpException ee)
             {
                 Tasks.WriteLogFile(2, "Test Mail had an error while sending: " + ee.Message);
+                return false;
+            }
+            catch (FormatException error)
+            {
+                WriteLogFile(2, "Invalid mail address: " + error.Message);
                 return false;
             }
             return true;
@@ -1062,6 +1047,8 @@ return 'OK'
                     Uri uurl = new Uri(url);
                     req = (HttpWebRequest)WebRequest.Create(new Uri(url));
                     req.Method = "HEAD";
+                    req.Timeout = 15000;
+                    req.ReadWriteTimeout = 15000;
                     req.AllowAutoRedirect = false;
                     resp = (HttpWebResponse)req.GetResponse();
                     switch (resp.StatusCode)
@@ -1093,7 +1080,7 @@ return 'OK'
                     // Return the last known good URL
                     return newUrl;
                 }
-                catch (Exception ee)
+                catch (UriFormatException)
                 {
                     return null;
                 }
@@ -1114,9 +1101,14 @@ return 'OK'
                 string strCurrentDirectory = System.AppDomain.CurrentDomain.BaseDirectory;
                 System.Security.AccessControl.DirectorySecurity ds = Directory.GetAccessControl(strCurrentDirectory);
                 string strLatestVersionUrl = Tasks.GetFinalRedirect("https://github.com/aimaat/RemoteUpdate/releases/latest");
-                string strLatestVersion = strLatestVersionUrl.Substring(strLatestVersionUrl.Length - 7);
+                Uri releaseUri;
+                Version LatestVersion;
+                if (!Uri.TryCreate(strLatestVersionUrl, UriKind.Absolute, out releaseUri))
+                    throw new FormatException("Invalid release URL.");
+                string strLatestVersion = Uri.UnescapeDataString(releaseUri.AbsolutePath.TrimEnd('/').Split('/').Last()).TrimStart('v', 'V');
+                if (!Version.TryParse(strLatestVersion, out LatestVersion))
+                    throw new FormatException("Invalid release version: " + strLatestVersion);
                 Version ActualVersion = System.Reflection.Assembly.GetEntryAssembly().GetName().Version;
-                Version LatestVersion = new Version(strLatestVersion);
                 //Version LatestVersion = new Version("0.3.2.3");
                 if (LatestVersion > ActualVersion)
                 {
@@ -1139,23 +1131,27 @@ return 'OK'
         {
             try
             {
+                string strCurrentDirectory = AppDomain.CurrentDomain.BaseDirectory;
+                string downloadPath = Path.Combine(strCurrentDirectory, "RemoteUpdateLatest.exe");
                 // Download latest version from github
                 using (var client = new WebClient())
                 {
-                    client.DownloadFile("https://github.com/aimaat/RemoteUpdate/releases/latest/download/RemoteUpdate.exe", "RemoteUpdateLatest.exe");
+                    client.DownloadFile("https://github.com/aimaat/RemoteUpdate/releases/latest/download/RemoteUpdate.exe", downloadPath);
                 }
+                // Reject incomplete downloads before stopping the running application.
+                System.Reflection.AssemblyName.GetAssemblyName(downloadPath);
                 WriteLogFile(1, "Newest version downloaded", true);
                 int PID = Process.GetCurrentProcess().Id;
                 string strApplicationName = Process.GetCurrentProcess().MainModule.ModuleName;
-                string strCurrentDirectory = System.AppDomain.CurrentDomain.BaseDirectory;
                 // Create cmd for update mechanics (kill remoteupdate, delete exe, move downloaded exe to original place, start it and delete the script)
-                using (System.IO.StreamWriter swBat = File.AppendText(Path.Combine(strCurrentDirectory, "UpdateRemoteUpdate.cmd")))
+                using (var swBat = new StreamWriter(Path.Combine(strCurrentDirectory, "UpdateRemoteUpdate.cmd"), false, Encoding.Default))
                 {
+                    swBat.WriteLine("@echo off");
+                    swBat.WriteLine("setlocal DisableDelayedExpansion");
                     swBat.WriteLine("taskkill /PID " + PID + " /F");
                     swBat.WriteLine("timeout /T 1");
-                    swBat.WriteLine("cd \"" + strCurrentDirectory + "\"");
-                    swBat.WriteLine("del \"" + strApplicationName + "\"");
-                    swBat.WriteLine("copy \"RemoteUpdateLatest.exe\" \"" + strApplicationName + "\"");
+                    swBat.WriteLine("cd /d \"%~dp0\" || exit /b 1");
+                    swBat.WriteLine("copy /y \"RemoteUpdateLatest.exe\" \"" + strApplicationName + "\" || exit /b 1");
                     swBat.WriteLine("del \"RemoteUpdateLatest.exe\"");
                     swBat.WriteLine("start \"" + strApplicationName + "\" \"" + strApplicationName + "\"");
                     swBat.WriteLine("DEL \"%~f0\"");
@@ -1166,11 +1162,11 @@ return 'OK'
                 {
                     // Redirect the output stream of the child process.
                     p.StartInfo.UseShellExecute = false;
-                    p.StartInfo.RedirectStandardOutput = true;
-                    p.StartInfo.CreateNoWindow = false;
+                    p.StartInfo.CreateNoWindow = true;
                     p.StartInfo.WindowStyle = ProcessWindowStyle.Hidden;
                     p.StartInfo.FileName = "cmd.exe";
-                    p.StartInfo.Arguments = "/C " + Path.Combine(strCurrentDirectory, "UpdateRemoteUpdate.cmd");
+                    p.StartInfo.WorkingDirectory = strCurrentDirectory;
+                    p.StartInfo.Arguments = "/D /C \"\"" + Path.Combine(strCurrentDirectory, "UpdateRemoteUpdate.cmd") + "\"\"";
                     p.Start();
                 }
             }

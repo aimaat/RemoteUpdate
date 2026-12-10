@@ -37,6 +37,7 @@ namespace RemoteUpdate
             Global.TableSettings.Rows[0]["PSVirtualAccountName"] = TextboxVirtualAccount.Text;
             Global.TableSettings.Rows[0]["PSWUCommands"] = TextboxPSWUCommands.Text;
             Global.TableSettings.Rows[0]["VerboseLog"] = CheckboxVerboseLog.IsChecked.ToString();
+            Global.bVerboseLog = CheckboxVerboseLog.IsChecked == true;
             this.Close();
         }
         private void ButtonCancel(object sender, RoutedEventArgs e)
