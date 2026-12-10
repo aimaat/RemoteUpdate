@@ -21,6 +21,37 @@ namespace RemoteUpdate
     class Tasks
     {
         private static readonly object LogSync = new object();
+        private static void PreparePowerShellProcess(ProcessStartInfo startInfo, string username, string password)
+        {
+            // Keep credentials out of the process command line; DPAPI binds the payload to this user.
+            string script = startInfo.Arguments;
+            string options = "-NoProfile ";
+            if (script.StartsWith("-noexit ", StringComparison.OrdinalIgnoreCase))
+            {
+                options += "-NoExit ";
+                script = script.Substring(8);
+            }
+            else if (script.StartsWith("-WindowStyle Hidden ", StringComparison.Ordinal))
+            {
+                options += "-WindowStyle Hidden ";
+                script = script.Substring(20);
+            }
+            if (!string.IsNullOrEmpty(username) && !string.IsNullOrEmpty(password))
+            {
+                startInfo.EnvironmentVariables["REMOTEUPDATE_USER"] = username;
+                byte[] bytes = Encoding.Unicode.GetBytes(password);
+                try
+                {
+                    startInfo.EnvironmentVariables["REMOTEUPDATE_SECRET"] = Convert.ToBase64String(
+                        ProtectedData.Protect(bytes, null, DataProtectionScope.CurrentUser));
+                }
+                finally { Array.Clear(bytes, 0, bytes.Length); }
+                script = "Add-Type -AssemblyName System.Security; $bytes = [Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($env:REMOTEUPDATE_SECRET), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser); " +
+                    "$secure = ConvertTo-SecureString ([Text.Encoding]::Unicode.GetString($bytes)) -AsPlainText -Force; [Array]::Clear($bytes, 0, $bytes.Length); " +
+                    "$Cred = New-Object System.Management.Automation.PSCredential($env:REMOTEUPDATE_USER, $secure); Remove-Item Env:REMOTEUPDATE_USER, Env:REMOTEUPDATE_SECRET; " + script;
+            }
+            startInfo.Arguments = options + "-EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+        }
         private static string QuotePowerShell(string value)
         {
             return "'" + value.Replace("'", "''") + "'";
@@ -52,7 +83,7 @@ namespace RemoteUpdate
             try
             {
                 string strSalt = strServername;
-                if (string.IsNullOrEmpty(strSalt)) throw new ArgumentException("Server name is required.");
+                if (string.IsNullOrEmpty(strSalt)) throw new ArgumentException(Properties.Resources.ResourceManager.GetString("ServerNameRequired", Global.cultures));
                 if (clearText.Length == 0) { return clearText; }
                 //EncryptionKey = System.Net.Dns.GetHostEntry("localhost").HostName + "RemoteUpdateByAIMA" + System.Security.Principal.WindowsIdentity.GetCurrent().Owner.ToString();
                 byte[] clearBytes = Encoding.Unicode.GetBytes(clearText);
@@ -78,7 +109,7 @@ namespace RemoteUpdate
                 }
                 return clearText;
             }
-            catch (Exception ee)
+            catch (Exception ee) when (ee is CryptographicException || ee is ArgumentException)
             {
                 WriteLogFile(2, "Encrypt error for server " + strServername.ToUpper(Global.cultures) + ": " + ee.Message);
                 return "";
@@ -90,7 +121,7 @@ namespace RemoteUpdate
             {
                 string EncryptionKey = Global.strDecryptionPassword;
                 string strSalt = strServername;
-                if (string.IsNullOrEmpty(strSalt)) throw new ArgumentException("Server name is required.");
+                if (string.IsNullOrEmpty(strSalt)) throw new ArgumentException(Properties.Resources.ResourceManager.GetString("ServerNameRequired", Global.cultures));
                 //EncryptionKey = System.Net.Dns.GetHostEntry("localhost").HostName + "RemoteUpdateByAIMA" + System.Security.Principal.WindowsIdentity.GetCurrent().Owner.ToString();
                 cipherText = cipherText.Replace(" ", "+");
                 byte[] cipherBytes = Convert.FromBase64String(cipherText);
@@ -116,7 +147,7 @@ namespace RemoteUpdate
                 }
                 return cipherText;
             }
-            catch (Exception ee)
+            catch (Exception ee) when (ee is CryptographicException || ee is ArgumentException || ee is FormatException)
             {
                 WriteLogFile(2, "Decrypt error for server " + strServername.ToUpper(Global.cultures) + ": " + ee.Message);
                 return "";
@@ -461,13 +492,12 @@ namespace RemoteUpdate
             startInfo.Arguments += "$host.ui.RawUI.WindowTitle = '" + strTmpServername + "';";
             if (strTmpUsername.Length != 0 && strTmpPassword.Length != 0)
             {
-                startInfo.Arguments += "$pass = ConvertTo-SecureString -AsPlainText '" + strTmpPassword + "' -Force;";
-                startInfo.Arguments += "$Cred = New-Object System.Management.Automation.PSCredential -ArgumentList '" + strTmpUsername + "',$pass;";
                 strTmpCredentials = "-Credential $Cred ";
             }
             //string strScriptBlock = "$env:computername; Get-DnsClient; ipconfig";
             startInfo.Arguments += "Invoke-Command " + strTmpCredentials + " -ComputerName " + strTmpServername + " { " + strScriptBlock + " }";
             //startInfo.Arguments += "Invoke-Command " + strTmpCredentials + "-ConfigurationName '" + strTmpVirtualAccount + "' -ComputerName " + strTmpServername + " { Install-WindowsUpdate -Verbose " + WUArguments + Global.TableSettings.Rows[0]["PSWUCommands"].ToString() + " }";
+            PreparePowerShellProcess(startInfo, strTmpUsername, strTmpPassword);
             Process tmpProcess = Process.Start(startInfo);
             if (tmpProcess.Id.ToString(Global.cultures).Length > 0)
             {
@@ -509,8 +539,6 @@ namespace RemoteUpdate
             startInfo.Arguments += "$host.ui.RawUI.WindowTitle = '" + strTmpServername + "';";
             if (strTmpUsername.Length != 0 && strTmpPassword.Length != 0)
             {
-                startInfo.Arguments += "$pass = ConvertTo-SecureString -AsPlainText '" + strTmpPassword + "' -Force;";
-                startInfo.Arguments += "$Cred = New-Object System.Management.Automation.PSCredential -ArgumentList '" + strTmpUsername + "',$pass;";
                 strTmpCredentials = "-Credential $Cred ";
             }
             string WUArguments = "";
@@ -542,6 +570,7 @@ namespace RemoteUpdate
             string strWUArgument = "Install-WindowsUpdate -Verbose " + WUArguments + Global.TableSettings.Rows[0]["PSWUCommands"].ToString();
             startInfo.Arguments += "Invoke-Command " + strTmpCredentials + "-ConfigurationName '" + strTmpVirtualAccount + "' -ComputerName " + strTmpServername + " { " + strWUArgument + " }";
 
+            PreparePowerShellProcess(startInfo, strTmpUsername, strTmpPassword);
             Process tmpProcess = Process.Start(startInfo);
             if (tmpProcess.Id.ToString(Global.cultures).Length > 0)
             {
@@ -637,17 +666,9 @@ return 'OK'
                 // strScriptBlock = "$scriptBlock = { $env:COMPUTERNAME }";
                 psRunspace.Open();
                 Pipeline pipeline = psRunspace.CreatePipeline();
-                pipeline.Commands.AddScript(strScriptBlock);
-                if (strTmpUsername.Length != 0 && strTmpPassword.Length != 0)
-                {
-                    pipeline.Commands.AddScript("$pass = ConvertTo-SecureString -AsPlainText '" + strTmpPassword + "' -Force;");
-                    pipeline.Commands.AddScript("$Cred = New-Object System.Management.Automation.PSCredential -ArgumentList '" + strTmpUsername + "',$pass;");
-                    pipeline.Commands.AddScript("Invoke-Command -Credential $Cred -ComputerName '" + strTmpServername + "' -ScriptBlock $ScriptBlock;");
-                }
-                else
-                {
-                    pipeline.Commands.AddScript("Invoke-Command -ComputerName '" + strTmpServername + "' -ScriptBlock $ScriptBlock;");
-                }
+                ConfigureRemotePipeline(pipeline, strTmpServername, strTmpUsername, strTmpPassword,
+                    strScriptBlock.Substring(strScriptBlock.IndexOf('{') + 1,
+                        strScriptBlock.LastIndexOf('}') - strScriptBlock.IndexOf('{') - 1));
                 try
                 {
                     var exResults = pipeline.Invoke();
@@ -670,7 +691,7 @@ return 'OK'
                         WriteLogFile(2, "Too many results at reboot pending status for server " + strTmpServername.ToUpper(Global.cultures));
                     }
                 }
-                catch (InvalidPipelineStateException ee)
+                catch (RuntimeException ee)
                 {
                     UpdateStatusGUI(line, "error", GridMainWindow);
                     Tasks.WriteLogFile(2, "Reboot Pending check error with " + strTmpServername + ": " + ee.Message, true);
@@ -693,7 +714,7 @@ return 'OK'
                 WriteLogFile(0, "Returned IP " + hostEntry.AddressList.FirstOrDefault().ToString() + " for " + Servername.ToUpper(Global.cultures), true);
                 return hostEntry.AddressList.FirstOrDefault().ToString();
             }
-            catch (Exception ee)
+            catch (Exception ee) when (ee is System.Net.Sockets.SocketException || ee is ArgumentException)
             {
                 WriteLogFile(1, "Could not get IP for Servername: " + Servername + ": " + ee.Message);
                 return "";
@@ -709,8 +730,9 @@ return 'OK'
             {
                 try
                 {
-                    loadTable.ReadXmlSchema(xmlFilename);
-                    loadTable.ReadXml(xmlFilename);
+                    var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
+                    using (var reader = XmlReader.Create(xmlFilename, settings)) loadTable.ReadXmlSchema(reader);
+                    using (var reader = XmlReader.Create(xmlFilename, settings)) loadTable.ReadXml(reader);
                     WriteLogFile(0, xmlFilename + " successfully loaded");
                     return true;
                 }
@@ -726,7 +748,7 @@ return 'OK'
         public static bool WriteTableToXML(System.Data.DataTable saveTable, string xmlFilename)
         {
             string destination = Path.GetFullPath(xmlFilename);
-            string temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            string temporary = destination + "." + Guid.NewGuid().ToString("N", System.Globalization.CultureInfo.InvariantCulture) + ".tmp";
             try
             {
                 saveTable.WriteXml(temporary, System.Data.XmlWriteMode.WriteSchema);
@@ -847,11 +869,14 @@ return 'OK'
                     p.StartInfo.FileName = "cmd.exe";
                     p.StartInfo.Arguments = "/C winrm get winrm/config/client";
                     p.Start();
-                    p.WaitForExit();
                     // Get Output of cmd and create string array
                     string[] strOutput = p.StandardOutput.ReadToEnd().Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                    p.WaitForExit();
                     // Get line where 'TrustedHosts' exists and split it with = and than trim it
-                    strTrustedHostsLine = Array.Find(strOutput, str => str.Contains("TrustedHosts")).Split(new[] { '=' }).Last().Trim();
+                    string trustedHostsEntry = Array.Find(strOutput, str => str.Contains("TrustedHosts"));
+                    if (p.ExitCode != 0 || trustedHostsEntry == null)
+                        throw new InvalidOperationException();
+                    strTrustedHostsLine = trustedHostsEntry.Split(new[] { '=' }).Last().Trim();
                 }
                 //if (strTrustedHostsLine.Length == 0)
                 if (strTrustedHostsLine == "TrustedHosts")
@@ -867,7 +892,7 @@ return 'OK'
                     return false;
                 }
             }
-            catch (Exception ee)
+            catch (Exception ee) when (ee is System.ComponentModel.Win32Exception || ee is InvalidOperationException || ee is IOException)
             {
                 strMessage = "An error occured while retrieving the WinRM TrustedHosts list. ";
                 WriteLogFile(2, strMessage + ee.Message, true);
@@ -939,7 +964,12 @@ return 'OK'
             {
                 psRunspace.Open();
                 Pipeline pipeline = psRunspace.CreatePipeline();
-                pipeline.Commands.AddScript(@"set-item wsman:\localhost\Client\TrustedHosts -Value '" + strTrustedHosts + "' -Force");
+                var command = new Command("Set-Item");
+                command.Parameters.Add("Path", @"WSMan:\localhost\Client\TrustedHosts");
+                command.Parameters.Add("Value", strTrustedHosts);
+                command.Parameters.Add("Force");
+                command.Parameters.Add("ErrorAction", ActionPreference.Stop);
+                pipeline.Commands.Add(command);
                 pipeline.Invoke();
             }
         }
@@ -964,7 +994,7 @@ return 'OK'
                 }
                 WriteLogFile(0, "UAC Elevation successfull");
             }
-            catch (Exception ee)
+            catch (Exception ee) when (ee is System.ComponentModel.Win32Exception || ee is InvalidOperationException)
             {
                 WriteLogFile(2, "UAC Elevation error: " + ee.Message);
             }
@@ -1104,7 +1134,7 @@ return 'OK'
                 Uri releaseUri;
                 Version LatestVersion;
                 if (!Uri.TryCreate(strLatestVersionUrl, UriKind.Absolute, out releaseUri))
-                    throw new FormatException("Invalid release URL.");
+                    throw new FormatException(Properties.Resources.ResourceManager.GetString("InvalidReleaseUrl", Global.cultures));
                 string strLatestVersion = Uri.UnescapeDataString(releaseUri.AbsolutePath.TrimEnd('/').Split('/').Last()).TrimStart('v', 'V');
                 if (!Version.TryParse(strLatestVersion, out LatestVersion))
                     throw new FormatException("Invalid release version: " + strLatestVersion);
@@ -1121,7 +1151,7 @@ return 'OK'
                     Global.bNewVersionOnline = false;
                 }
             }
-            catch (Exception ee)
+            catch (Exception ee) when (ee is WebException || ee is FormatException || ee is IOException || ee is UnauthorizedAccessException || ee is System.Security.SecurityException)
             {
                 Tasks.WriteLogFile(2, "An error occured while searching for a new version: " + ee.Message);
                 Global.bNewVersionOnline = false;
@@ -1170,7 +1200,7 @@ return 'OK'
                     p.Start();
                 }
             }
-            catch (Exception ee)
+            catch (Exception ee) when (ee is WebException || ee is IOException || ee is UnauthorizedAccessException || ee is BadImageFormatException || ee is System.ComponentModel.Win32Exception || ee is InvalidOperationException || ee is System.Security.SecurityException)
             {
                 WriteLogFile(2, "An error occured while the self updating process: " + ee.Message);
             }
@@ -1237,22 +1267,14 @@ return 'OK'
             {
                 psRunspace.Open();
                 Pipeline pipeline = psRunspace.CreatePipeline();
-                if (strTmpUsername.Length != 0 && strTmpPassword.Length != 0)
-                {
-                    pipeline.Commands.AddScript("$pass = ConvertTo-SecureString -AsPlainText '" + strTmpPassword + "' -Force;");
-                    pipeline.Commands.AddScript("$Cred = New-Object System.Management.Automation.PSCredential -ArgumentList '" + strTmpUsername + "',$pass;");
-                    pipeline.Commands.AddScript("Invoke-Command -Credential $Cred -ComputerName '" + strTmpServername + "' { Restart-Computer -Force };");
-                }
-                else
-                {
-                    pipeline.Commands.AddScript("Invoke-Command -ComputerName '" + strTmpServername + "' { Restart-Computer -Force };");
-                }
+                ConfigureRemotePipeline(pipeline, strTmpServername, strTmpUsername, strTmpPassword,
+                    "Restart-Computer -Force");
                 try
                 {
                     var exResults = pipeline.Invoke();
-                    Tasks.WriteLogFile(2, "Server " + strTmpServername + " was rebooted", true);
+                    Tasks.WriteLogFile(0, "Server " + strTmpServername + " was rebooted", true);
                 }
-                catch (InvalidPipelineStateException ee)
+                catch (RuntimeException ee)
                 {
                     Tasks.WriteLogFile(2, "Reboot error with " + strTmpServername + ": " + ee.Message, true);
                     return;

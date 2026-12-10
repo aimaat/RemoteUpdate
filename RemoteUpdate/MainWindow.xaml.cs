@@ -841,7 +841,7 @@ namespace RemoteUpdate
                     // If Result is different ask if you want to save
                     if (bIsChanged)
                     {
-                        MessageBoxResult dialogResult = MessageBox.Show("There are unsaved changes. Do you want to save them?", "Unsaved changes", System.Windows.MessageBoxButton.YesNoCancel);
+                        MessageBoxResult dialogResult = MessageBox.Show("There are unsaved changes. Do you want to save them?", Properties.Resources.ResourceManager.GetString("UnsavedChangesTitle", Global.cultures), System.Windows.MessageBoxButton.YesNoCancel);
                         if (dialogResult == MessageBoxResult.Yes)
                         {
                             SaveSettings(sender, e);

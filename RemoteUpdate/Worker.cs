@@ -31,7 +31,7 @@ namespace RemoteUpdate
                 while (!Shutdown.IsCancellationRequested)
                 {
                     try { tick(); }
-                    catch (Exception error)
+                    catch (Exception error) when (error is System.Management.Automation.RuntimeException || error is System.Management.Automation.Runspaces.InvalidRunspaceStateException || error is PingException || error is ArgumentException || error is InvalidOperationException || error is FormatException)
                     {
                         Tasks.WriteLogFile(2, "Monitoring failed: " + error.Message, true);
                     }
