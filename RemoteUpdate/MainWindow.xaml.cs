@@ -284,7 +284,7 @@ namespace RemoteUpdate
                     continue;
                 }
                 bool shift = element.Name == "LabelEnabled" || element.Name == "LabelDelete" ||
-                    element.Name == "CheckboxEnabled" || element.Name == "ButtonSave" ||
+                    element.Name == "CheckboxEnabled" || element.Name == "ButtonSave" || element.Name == "ButtonSaveAs" ||
                     element.Name.StartsWith("CheckboxEnabled_", StringComparison.Ordinal) ||
                     element.Name.StartsWith("ButtonDelete_", StringComparison.Ordinal) ||
                     element.Name.StartsWith("ButtonStart_", StringComparison.Ordinal) ||
@@ -312,7 +312,7 @@ namespace RemoteUpdate
             }
             FrameworkElement[] footer = { FooterBackground, CheckboxAccept, CheckboxDrivers, CheckboxReboot,
                 CheckboxGUI, CheckboxMail, CheckboxEnabled, ButtonStart_All, ComboBox_All, TextboxInfoMessage,
-                ButtonFixIt, ButtonAbout, ButtonSettings, ButtonSave, LabelUpdate };
+                ButtonFixIt, ButtonAbout, ButtonSettings, ButtonSave, ButtonSaveAs, ButtonLoad, LabelUpdate };
             foreach (var element in footer)
             {
                 element.RenderTransform = footerOffset;
@@ -374,6 +374,19 @@ namespace RemoteUpdate
         }
 
         private bool TrySaveSettings()
+        {
+            if (!TrySaveServerList(AppDomain.CurrentDomain.BaseDirectory + "RemoteUpdateServer.xml")) return false;
+            hasUnreadableCredentials = false;
+            if (!Tasks.WriteTableToXML(Global.TableSettings, AppDomain.CurrentDomain.BaseDirectory + "RemoteUpdateSettings.xml"))
+            {
+                MessageBox.Show("Server list saved, but application settings could not be saved.");
+                return false;
+            }
+            savedConfiguration = CaptureConfiguration().ToArray();
+            return true;
+        }
+
+        private bool TrySaveServerList(string path)
         {
             if (hasUnreadableCredentials && MessageBox.Show(
                 "Some saved passwords could not be decrypted. Saving will replace them with the passwords currently shown. Continue?",
@@ -452,20 +465,155 @@ namespace RemoteUpdate
                     dtrow["Bootorder"] = ReadBootorder(Global.TableRuntime.Rows[ii]).ToString(Global.cultures);
                     SaveTable.Rows.Add(dtrow);
                 }
-                if (!Tasks.WriteTableToXML(SaveTable, AppDomain.CurrentDomain.BaseDirectory + "RemoteUpdateServer.xml"))
+                if (!Tasks.WriteTableToXML(SaveTable, path))
                 {
                     MessageBox.Show("Could not save the server list.");
                     return false;
                 }
             }
-            hasUnreadableCredentials = false;
-            if (!Tasks.WriteTableToXML(Global.TableSettings, AppDomain.CurrentDomain.BaseDirectory + "RemoteUpdateSettings.xml"))
-            {
-                MessageBox.Show("Server list saved, but application settings could not be saved.");
-                return false;
-            }
-            savedConfiguration = CaptureConfiguration().ToArray();
             return true;
+        }
+
+        private void SaveServersAs(object sender, RoutedEventArgs e)
+        {
+            var dialog = new Microsoft.Win32.SaveFileDialog
+            {
+                Filter = "XML files (*.xml)|*.xml",
+                DefaultExt = ".xml",
+                AddExtension = true,
+                FileName = "RemoteUpdateServers.xml"
+            };
+            if (dialog.ShowDialog(this) != true) return;
+            string destination = System.IO.Path.GetFullPath(dialog.FileName);
+            string[] managedFiles = { "RemoteUpdateServer.xml", "RemoteUpdateSettings.xml", "RemoteUpdateScripts.xml" };
+            if (managedFiles.Any(name => string.Equals(destination,
+                System.IO.Path.GetFullPath(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, name)), StringComparison.OrdinalIgnoreCase)))
+            {
+                MessageBox.Show(this, "Choose a separate file for the exported server list.");
+                return;
+            }
+            TrySaveServerList(destination);
+        }
+
+        private sealed class ImportedServer
+        {
+            public string Name;
+            public string Username;
+            public string Password;
+            public int Bootorder;
+            public bool[] Options;
+        }
+
+        private void LoadServers(object sender, RoutedEventArgs e)
+        {
+            if (orderedUpdatesRunning || checkingRows.Count != 0 || Global.TableRuntime.Rows.Cast<System.Data.DataRow>()
+                .Any(row => int.TryParse(row["PID"].ToString(), out int ignored)))
+            {
+                MessageBox.Show(this, "Wait until the current server operations finish before loading a server list.");
+                return;
+            }
+            var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "XML files (*.xml)|*.xml", CheckFileExists = true };
+            if (dialog.ShowDialog(this) != true) return;
+            var imported = new System.Collections.Generic.List<ImportedServer>();
+            string[] options = { "Accept", "Drivers", "Reboot", "GUI", "Mail", "Enabled" };
+            using (var table = new System.Data.DataTable())
+            {
+                try
+                {
+                    if (!Tasks.ReadXMLToTable(dialog.FileName, table) ||
+                        new[] { "Server", "Username", "Password" }.Concat(options).Any(name => !table.Columns.Contains(name)))
+                        throw new System.IO.InvalidDataException();
+                    bool encrypted = table.Rows.Cast<System.Data.DataRow>().Any(row => row["Password"].ToString().Length != 0);
+                    string password = "";
+                    if (encrypted && (!GetPassword(false, out password) || password.Length == 0)) return;
+                    string previousPassword = Global.strDecryptionPassword;
+                    try
+                    {
+                        Global.strDecryptionPassword = password;
+                        foreach (System.Data.DataRow row in table.Rows)
+                        {
+                            string name = row["Server"].ToString();
+                            if (string.IsNullOrWhiteSpace(name)) throw new System.IO.InvalidDataException();
+                            bool[] values = new bool[options.Length];
+                            for (int index = 0; index < options.Length; index++)
+                                if (!bool.TryParse(row[options[index]].ToString(), out values[index]))
+                                    throw new System.IO.InvalidDataException();
+                            string cipher = row["Password"].ToString();
+                            string decrypted = Tasks.Decrypt(cipher, name);
+                            if (cipher.Length != 0 && decrypted.Length == 0)
+                                throw new System.Security.Cryptography.CryptographicException();
+                            imported.Add(new ImportedServer { Name = name, Username = row["Username"].ToString(),
+                                Password = decrypted, Bootorder = ReadBootorder(row), Options = values });
+                        }
+                    }
+                    finally { Global.strDecryptionPassword = previousPassword; }
+                }
+                catch (Exception error) when (error is System.IO.IOException || error is UnauthorizedAccessException ||
+                    error is System.Data.DataException || error is System.Xml.XmlException || error is ArgumentException ||
+                    error is InvalidOperationException || error is System.Security.Cryptography.CryptographicException)
+                {
+                    Tasks.WriteLogFile(2, "Could not import server list: " + error.Message);
+                    MessageBox.Show(this, "The server list could not be loaded. Check the file and decryption password.");
+                    return;
+                }
+            }
+            if (MessageBox.Show(this, "Replace the current server list with the selected file? Unsaved server changes will be lost.",
+                Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            ReplaceServers(imported, options);
+        }
+
+        private void ReplaceServers(System.Collections.Generic.List<ImportedServer> imported, string[] options)
+        {
+            movingRows = true;
+            try
+            {
+                for (int index = Global.TableRuntime.Rows.Count - 1; index >= 0; index--)
+                {
+                    Worker.InvalidateRow(index);
+                    if (index > 0) Worker.RemoveBackgroundWorker(index);
+                }
+                dnsRequests.Clear();
+                latestLookup.Clear();
+                foreach (var element in GridMainWindow.Children.OfType<FrameworkElement>()
+                    .Where(item => int.TryParse(item.Name.Split('_').Last(), out int index) && index > 0).ToArray())
+                {
+                    originalLeftMargins.Remove(element);
+                    GridMainWindow.Children.Remove(element);
+                }
+                Global.TableRuntime.Rows.Clear();
+                Global.TableRuntime.Rows.Add(Global.TableRuntime.NewRow());
+                foreach (string option in options)
+                    GridMainWindow.Children.OfType<CheckBox>().First(item => item.Name == "Checkbox" + option).IsChecked = false;
+                TextBoxServer_0.Text = "";
+                ComboBox_0.SelectedIndex = -1;
+                ButtonStart_0.Content = "Update";
+                HideTime(0);
+                foreach (string option in options)
+                    GridMainWindow.Children.OfType<CheckBox>().First(item => item.Name == "Checkbox" + option + "_0").IsChecked = option == "GUI";
+                GridMainWindow.Children.OfType<ComboBox>().First(item => item.Name == "Bootorder_0").SelectedIndex = 0;
+                Global.TableRuntime.Rows[0]["Bootorder"] = "0";
+                for (int index = 0; index < imported.Count; index++)
+                {
+                    var server = imported[index];
+                    var box = GridMainWindow.Children.OfType<TextBox>().First(item => item.Name == "TextBoxServer_" + index);
+                    var row = Global.TableRuntime.Rows[index];
+                    box.Text = server.Name;
+                    row["Servername"] = server.Name;
+                    row["Username"] = server.Username;
+                    row["Password"] = server.Password;
+                    row["Bootorder"] = server.Bootorder.ToString(Global.cultures);
+                    for (int option = 0; option < options.Length; option++)
+                        GridMainWindow.Children.OfType<CheckBox>().First(item => item.Name == "Checkbox" + options[option] + "_" + index).IsChecked = server.Options[option];
+                    GridMainWindow.Children.OfType<ComboBox>().First(item => item.Name == "Bootorder_" + index).SelectedIndex = server.Bootorder;
+                    CreateNewLine(box, null);
+                }
+                hasUnreadableCredentials = false;
+                UpdateServerGridHeight();
+                Worker.TimerUpdateGrid_Tick(GridMainWindow);
+            }
+            finally { movingRows = false; }
+            for (int index = 0; index < imported.Count; index++)
+                _ = ResolveServerAsync(GridMainWindow.Children.OfType<TextBox>().First(item => item.Name == "TextBoxServer_" + index));
         }
         private void CreateTextbox(string tbname, string tbtext, int tbheight, int tbwidth, int tbmarginleft, int tbmargintop)
         {
