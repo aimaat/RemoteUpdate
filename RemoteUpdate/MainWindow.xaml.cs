@@ -546,74 +546,80 @@ namespace RemoteUpdate
                 return false;
             }
         }
-        private void StartUpdate(int line)
-        {
-            if (Tasks.CheckPSConnection(line))
-            {
-                Tasks.OpenPowerShellUpdate(line, GridMainWindow);
-            }
-            else
-            {
-                string strFailureMessage;
-                if (Tasks.CreatePSConnectionPrerequisites(line, out strFailureMessage))
-                {
-                    Tasks.OpenPowerShellUpdate(line, GridMainWindow);
-                }
-                else
-                {
-                    ThreadPool.QueueUserWorkItem(delegate { MessageBox.Show("Can't connect to server " + Global.TableRuntime.Rows[line]["Servername"].ToString().ToUpper(Global.cultures) + ".\nPlease check your credentials, firewall ruleset and the WinRM settings."); });
-                    Tasks.LockAndWriteDataTable(Global.TableRuntime, line, "PID", "error", 100);
-                    Tasks.UpdateStatusGUI(line, "error", GridMainWindow);
-                }
-            }
-        }
-        private void StartPending(int line)
-        {
-            if (Tasks.CheckPSConnection(line))
-            {
-                Tasks.AskPendingStatus(line, GridMainWindow);
-            }
-            else
-            {
-                string strFailureMessage;
-                if (Tasks.CreatePSConnectionPrerequisites(line, out strFailureMessage))
-                {
-                    Tasks.AskPendingStatus(line, GridMainWindow);
-                }
-                else
-                {
-                    ThreadPool.QueueUserWorkItem(delegate { MessageBox.Show("Can't connect to server " + Global.TableRuntime.Rows[line]["Servername"].ToString().ToUpper(Global.cultures) + ".\nPlease check your credentials, firewall ruleset and the WinRM settings."); });
-                    Tasks.UpdateStatusGUI(line, "error", GridMainWindow);
-                }
-            }
-        }
+        private readonly System.Collections.Generic.HashSet<int> checkingRows = new System.Collections.Generic.HashSet<int>();
+        private System.Threading.Tasks.Task lastConnectionCheck = System.Threading.Tasks.Task.CompletedTask;
 
-        private void ButtonStart_Click(object sender, RoutedEventArgs e)
+        private async System.Threading.Tasks.Task CheckAndStartAsync(int line, bool update)
         {
-            int line = Int32.Parse((sender as Button).Name.Split('_')[1], Global.cultures);
-            ButtonClicked(line);
+            if (!checkingRows.Add(line)) return;
+            var button = GridMainWindow.Children.OfType<Button>().First(item => item.Name == "ButtonStart_" + line);
+            var serverBox = GridMainWindow.Children.OfType<TextBox>().First(item => item.Name == "TextBoxServer_" + line);
+            var row = Global.TableRuntime.Rows[line];
+            var target = new Tasks.ConnectionTarget(row, Global.TableSettings.Rows[0]["PSVirtualAccountName"].ToString());
+            bool IsCurrent() => IsLoaded && target.Matches(row) && serverBox.Text == target.Server;
+
+            button.IsEnabled = false;
+            try
+            {
+                var options = update ? Tasks.CaptureUpdateOptions(line, GridMainWindow, target) : null;
+                var previous = lastConnectionCheck;
+                var completed = new System.Threading.Tasks.TaskCompletionSource<bool>(
+                    System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
+                lastConnectionCheck = completed.Task;
+                try
+                {
+                    await previous.ConfigureAwait(true);
+                    if (!IsCurrent()) return;
+                    string failure = null;
+                    bool ready = await System.Threading.Tasks.Task.Run(() =>
+                        Tasks.CheckPSConnection(target)).ConfigureAwait(true);
+                    if (!IsCurrent()) return;
+                    if (!ready)
+                        ready = await System.Threading.Tasks.Task.Run(() =>
+                            Tasks.CreatePSConnectionPrerequisites(target, out failure)).ConfigureAwait(true);
+                    if (!IsCurrent()) return;
+                    if (!ready)
+                    {
+                        if (update) row["PID"] = "error";
+                        Tasks.UpdateStatusGUI(line, "error", GridMainWindow);
+                        MessageBox.Show(this, "Can't connect to " + target.Server + " (" + failure +
+                            "). Please check your credentials, firewall rules and WinRM settings.");
+                        return;
+                    }
+                    if (update)
+                    {
+                        Tasks.OpenPowerShellUpdate(line, GridMainWindow, target, options);
+                    }
+                    else
+                    {
+                        string status = await System.Threading.Tasks.Task.Run(() => Tasks.AskPendingStatus(target)).ConfigureAwait(true);
+                        if (IsCurrent()) Tasks.UpdateStatusGUI(line, status, GridMainWindow);
+                    }
+                }
+                finally
+                {
+                    completed.SetResult(true);
+                }
+            }
+            catch (Exception error) when (error is System.Management.Automation.RuntimeException ||
+                error is InvalidOperationException || error is System.Security.Cryptography.CryptographicException ||
+                error is System.ComponentModel.Win32Exception || error is System.IO.IOException)
+            {
+                Tasks.WriteLogFile(2, "Request for " + target.Server + " failed: " + error.Message);
+                if (IsCurrent()) Tasks.UpdateStatusGUI(line, "error", GridMainWindow);
+            }
+            finally
+            {
+                checkingRows.Remove(line);
+                button.IsEnabled = true;
+            }
         }
         private void ButtonTime_Click(object sender, RoutedEventArgs e)
         {
             HideTime(Int32.Parse((sender as Button).Name.Split('_')[1], Global.cultures));
         }
 
-        private void ButtonStartAll_Click(object sender, RoutedEventArgs e)
-        {
-            string btnContent = GridMainWindow.Children.OfType<Button>().Where(btn => btn.Name == "ButtonStart").FirstOrDefault().Content.ToString();
-            btnContent = btnContent.Substring(0, btnContent.Length - 4);
-            for (int ii = 0; ii < Global.TableRuntime.Rows.Count; ii++)
-            {
-                if ((bool)GridMainWindow.Children.OfType<CheckBox>().Where(cb => cb.Name == "CheckboxEnabled_" + ii.ToString(Global.cultures)).FirstOrDefault().IsChecked)
-                {
-                    if (Global.TableRuntime.Rows[ii]["Servername"].ToString().Length != 0 && Global.TableRuntime.Rows[ii]["IP"].ToString().Length != 0)
-                    {
-                        ButtonClicked(ii, btnContent);
-                    }
-                }
-            }
-        }
-        private void ButtonStartClick(object sender, RoutedEventArgs e)
+        private async void ButtonStartClick(object sender, RoutedEventArgs e)
         {
             string strButtonLine = (sender as Button).Name.Split('_')[1];
             string strButtonFunction = (sender as Button).Content.ToString().Split(' ')[0];
@@ -633,46 +639,38 @@ namespace RemoteUpdate
             }
             if (strButtonLine == "All")
             {
+                var requests = new System.Collections.Generic.List<System.Threading.Tasks.Task>();
                 for (int ii = 0; ii < Global.TableRuntime.Rows.Count; ii++)
                 {
                     if ((bool)GridMainWindow.Children.OfType<CheckBox>().Where(cb => cb.Name == "CheckboxEnabled_" + ii.ToString(Global.cultures)).FirstOrDefault().IsChecked)
                     {
                         if (Global.TableRuntime.Rows[ii]["Servername"].ToString().Length != 0 && Global.TableRuntime.Rows[ii]["IP"].ToString().Length != 0)
                         {
-                            ButtonClicked(ii, strButtonFunction, strScriptBlock);
+                            requests.Add(ButtonClickedAsync(ii, strButtonFunction, strScriptBlock));
                         }
                     }
                 }
+                await System.Threading.Tasks.Task.WhenAll(requests).ConfigureAwait(true);
             }
             else
             {
-                ButtonClicked(Int32.Parse(strButtonLine, Global.cultures), strButtonFunction, strScriptBlock);
+                await ButtonClickedAsync(Int32.Parse(strButtonLine, Global.cultures), strButtonFunction, strScriptBlock).ConfigureAwait(true);
             }
         }
-        private void ButtonClicked(int line)
-        {
-            string btnContent = GridMainWindow.Children.OfType<Button>().Where(btn => btn.Name.Equals("ButtonStart_" + line.ToString(Global.cultures), StringComparison.Ordinal)).FirstOrDefault().Content.ToString();
-            ButtonClicked(line, btnContent, "");
-        }
-        private void ButtonClicked(int line, string btnContent)
-        {
-            ButtonClicked(line, btnContent, "");
-
-        }
-        private void ButtonClicked(int line, string btnContent, string strScript)
+        private async System.Threading.Tasks.Task ButtonClickedAsync(int line, string btnContent, string strScript)
         {
             string strTmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString().ToUpper(Global.cultures);
-            if (strTmpServername.Length == 0)
+            if (strTmpServername.Length == 0 || checkingRows.Contains(line))
             {
                 return;
             }
             switch (btnContent)
             {
                 case "Update":
-                    StartUpdate(line);
+                    await CheckAndStartAsync(line, true).ConfigureAwait(true);
                     return;
                 case "Pending":
-                    StartPending(line);
+                    await CheckAndStartAsync(line, false).ConfigureAwait(true);
                     return;
                 case "Reboot":
                     Tasks.StartReboot(line);

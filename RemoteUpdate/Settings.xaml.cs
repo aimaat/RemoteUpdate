@@ -17,7 +17,7 @@ namespace RemoteUpdate
             {
                 TextboxSMTPPort.Text = Global.TableSettings.Rows[0]["SMTPPort"].ToString();
             }
-            TextboxSMTPServer.Text = Global.TableSettings.Rows[0]["SMTPServer"].ToString(); ;
+            TextboxSMTPServer.Text = Global.TableSettings.Rows[0]["SMTPServer"].ToString();
             TextboxMailFrom.Text = Global.TableSettings.Rows[0]["MailFrom"].ToString();
             TextboxMailTo.Text = Global.TableSettings.Rows[0]["MailTo"].ToString();
             TextboxVirtualAccount.Text = Global.TableSettings.Rows[0]["PSVirtualAccountName"].ToString();
@@ -44,18 +44,26 @@ namespace RemoteUpdate
         {
             this.Close();
         }
-        private void ButtonSendMail_Click(object sender, RoutedEventArgs e)
+        private async void ButtonSendMail_Click(object sender, RoutedEventArgs e)
         {
-            if ((TextboxSMTPServer.Text.Length > 0) && (TextboxSMTPPort.Text.Length > 0) && (TextboxMailFrom.Text.Length > 0) && (TextboxMailTo.Text.Length > 0))
+            string server = TextboxSMTPServer.Text;
+            string port = TextboxSMTPPort.Text;
+            string from = TextboxMailFrom.Text;
+            string to = TextboxMailTo.Text;
+            if (server.Length == 0 || port.Length == 0 || from.Length == 0 || to.Length == 0) return;
+
+            ButtonSendMail.IsEnabled = false;
+            try
             {
-                if (Tasks.SendTestMail(TextboxSMTPServer.Text, TextboxSMTPPort.Text, TextboxMailFrom.Text, TextboxMailTo.Text))
-                {
-                    ButtonSendMail.Background = new SolidColorBrush(Color.FromRgb(121, 255, 164));
-                }
-                else
-                {
-                    ButtonSendMail.Background = new SolidColorBrush(Color.FromRgb(240, 139, 139));
-                }
+                bool sent = await System.Threading.Tasks.Task.Run(() => Tasks.SendTestMail(server, port, from, to))
+                    .ConfigureAwait(true);
+                if (IsLoaded && server == TextboxSMTPServer.Text && port == TextboxSMTPPort.Text &&
+                    from == TextboxMailFrom.Text && to == TextboxMailTo.Text)
+                    ButtonSendMail.Background = new SolidColorBrush(sent ? Color.FromRgb(121, 255, 164) : Color.FromRgb(240, 139, 139));
+            }
+            finally
+            {
+                ButtonSendMail.IsEnabled = true;
             }
         }
     }

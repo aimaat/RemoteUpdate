@@ -157,61 +157,56 @@ namespace RemoteUpdate
             PublishStatus(line, host, "Uptime", status);
         }
 
-        public static void TimerUpdateGrid_Tick(Grid GridMainWindow)
+        private static readonly Brush NoAddressBrush = CreateStatusBrush(218, 97, 230);
+        private static readonly Brush ReachableBrush = CreateStatusBrush(121, 255, 164);
+        private static readonly Brush UnreachableBrush = CreateStatusBrush(240, 139, 139);
+
+        private static Brush CreateStatusBrush(byte red, byte green, byte blue)
         {
-            Global.TimerUpdateGrid.Stop();
-            try
+            var brush = new SolidColorBrush(Color.FromRgb(red, green, blue));
+            brush.Freeze();
+            return brush;
+        }
+
+        public static void TimerUpdateGrid_Tick(Grid grid)
+        {
+            // Generated controls are direct children and are not registered in the XAML namescope.
+            var controls = grid.Children.OfType<System.Windows.FrameworkElement>()
+                .Where(control => control.Name.Length > 0)
+                .ToDictionary(control => control.Name, StringComparer.Ordinal);
+
+            for (int line = 0; line < Global.TableRuntime.Rows.Count; line++)
             {
-                for (int ii = 0; ii < Global.TableRuntime.Rows.Count; ii++)
+                var row = Global.TableRuntime.Rows[line];
+                string suffix = line.ToString(Global.cultures);
+                var server = (TextBox)controls["TextBoxServer_" + suffix];
+                var uptime = (Label)controls["LabelUptime_" + suffix];
+                if (row["Servername"].ToString().Length == 0)
                 {
-                    if (Global.TableRuntime.Rows[ii]["Servername"].ToString().Length == 0)
-                    {
-                        GridMainWindow.Children.OfType<TextBox>().Where(tb => tb.Name == "TextBoxServer_" + ii).FirstOrDefault().Background = new SolidColorBrush(Color.FromRgb(255, 255, 255)); // #FFFFFF
-                        GridMainWindow.Children.OfType<Label>().Where(lbl => lbl.Name == "LabelUptime_" + ii).FirstOrDefault().Content = "";
-                        continue;
-                    }
-                    if (Global.TableRuntime.Rows[ii]["IP"].ToString().Length == 0)
-                    {
-                        GridMainWindow.Children.OfType<TextBox>().Where(tb => tb.Name == "TextBoxServer_" + ii).FirstOrDefault().Background = new SolidColorBrush(Color.FromRgb(218, 97, 230)); // 
-                        GridMainWindow.Children.OfType<Label>().Where(lbl => lbl.Name == "LabelUptime_" + ii).FirstOrDefault().Content = "no IP";
-                        continue;
-                    }
-                    if (Global.TableRuntime.Rows[ii]["Ping"].ToString() == "true")
-                    {
-                        GridMainWindow.Children.OfType<TextBox>().Where(tb => tb.Name == "TextBoxServer_" + ii).FirstOrDefault().Background = new SolidColorBrush(Color.FromRgb(121, 255, 164)); // #FF79FFA4
-                        GridMainWindow.Children.OfType<Label>().Where(lbl => lbl.Name == "LabelUptime_" + ii).FirstOrDefault().Content = Global.TableRuntime.Rows[ii]["Uptime"].ToString();
-                    }
-                    else
-                    {
-                        GridMainWindow.Children.OfType<TextBox>().Where(tb => tb.Name == "TextBoxServer_" + ii).FirstOrDefault().Background = new SolidColorBrush(Color.FromRgb(240, 139, 139)); // #FFF08B8B
-                        GridMainWindow.Children.OfType<Label>().Where(lbl => lbl.Name == "LabelUptime_" + ii).FirstOrDefault().Content = Global.TableRuntime.Rows[ii]["Uptime"].ToString();
-                    }
-                    if (Global.TableRuntime.Rows[ii]["PID"].ToString() == "finished")
-                    {
-                        Tasks.UpdateStatusGUI(ii, "finished", GridMainWindow);
-                        Global.TableRuntime.Rows[ii]["PID"] = "";
-                        GridMainWindow.Children.OfType<Button>().Where(btn => btn.Name.Equals("ButtonTime_" + ii.ToString(Global.cultures), StringComparison.Ordinal)).FirstOrDefault().Content = "Fin " + DateTime.Now.ToString("HH:mm:ss", Global.cultures);
-                    }
+                    server.Background = Brushes.White;
+                    uptime.Content = "";
                 }
-                // Show if online is a new update available
-                if (Global.bNewVersionOnline)
+                else if (row["IP"].ToString().Length == 0)
                 {
-                    GridMainWindow.Children.OfType<Label>().Where(lbl => lbl.Name == "LabelUpdate").FirstOrDefault().Visibility = System.Windows.Visibility.Visible;
+                    server.Background = NoAddressBrush;
+                    uptime.Content = "no IP";
                 }
                 else
                 {
-                    GridMainWindow.Children.OfType<Label>().Where(lbl => lbl.Name == "LabelUpdate").FirstOrDefault().Visibility = System.Windows.Visibility.Hidden;
+                    server.Background = row["Ping"].ToString() == "true" ? ReachableBrush : UnreachableBrush;
+                    uptime.Content = row["Uptime"].ToString();
+                }
+
+                if (row["PID"].ToString() == "finished")
+                {
+                    Tasks.UpdateStatusGUI(line, "finished", grid);
+                    ((Button)controls["ButtonTime_" + suffix]).Content = "Fin " + DateTime.Now.ToString("HH:mm:ss", Global.cultures);
+                    row["PID"] = "";
                 }
             }
-            catch (DataException ee)
-            {
-                Tasks.WriteLogFile(2, "Update Grid error : " + ee.Message, true);
-                return;
-            }
-            finally
-            {
-                Global.TimerUpdateGrid.Start();
-            }
+
+            controls["LabelUpdate"].Visibility = Global.bNewVersionOnline
+                ? System.Windows.Visibility.Visible : System.Windows.Visibility.Hidden;
         }
     }
 }

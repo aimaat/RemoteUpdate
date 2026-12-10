@@ -155,7 +155,27 @@ namespace RemoteUpdate
             }
 
         }
-        public static bool CheckPSConnection(int line)
+        internal sealed class ConnectionTarget
+        {
+            internal readonly string Server, Address, Username, Password, Configuration;
+
+            internal ConnectionTarget(System.Data.DataRow row, string configuration)
+            {
+                Server = row["Servername"].ToString();
+                Address = row["IP"].ToString();
+                Username = row["Username"].ToString();
+                Password = row["Password"].ToString();
+                Configuration = configuration;
+            }
+
+            internal bool Matches(System.Data.DataRow row)
+            {
+                return Server == row["Servername"].ToString() && Address == row["IP"].ToString() &&
+                    Username == row["Username"].ToString() && Password == row["Password"].ToString();
+            }
+        }
+
+        public static bool CheckPSConnection(ConnectionTarget target)
         {
             var sessionState = InitialSessionState.CreateDefault();
             bool returnValue;
@@ -163,11 +183,11 @@ namespace RemoteUpdate
             {
                 psRunspace.Open();
                 Pipeline pipeline = psRunspace.CreatePipeline();
-                string tmpUsername = Global.TableRuntime.Rows[line]["Username"].ToString();
-                string tmpPassword = Global.TableRuntime.Rows[line]["Password"].ToString();
-                string tmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString();
+                string tmpUsername = target.Username;
+                string tmpPassword = target.Password;
+                string tmpServername = target.Server;
 
-                ConfigureRemotePipeline(pipeline, tmpServername, tmpUsername, tmpPassword, "Get-WUApiVersion | Select-Object PSWindowsUpdate", Global.TableSettings.Rows[0]["PSVirtualAccountName"].ToString());
+                ConfigureRemotePipeline(pipeline, tmpServername, tmpUsername, tmpPassword, "Get-WUApiVersion | Select-Object PSWindowsUpdate", target.Configuration);
                 try
                 {
                     var exResults = pipeline.Invoke();
@@ -190,39 +210,39 @@ namespace RemoteUpdate
             }
             return returnValue;
         }
-        public static bool CreatePSConnectionPrerequisites(int line, out string strFailureMessage)
+        public static bool CreatePSConnectionPrerequisites(ConnectionTarget target, out string strFailureMessage)
         {
             // Check Credentials with a single Connection first
-            if (!CheckPSConnectionPrerequisiteCredentials(line))
+            if (!CheckPSConnectionPrerequisiteCredentials(target))
             {
                 strFailureMessage = "Credentials";
                 return false;
             }
             // Check if Package Provider NuGet is installed
-            if (!CheckPSConnectionPrerequisiteProvider(line))
+            if (!CheckPSConnectionPrerequisiteProvider(target))
             {
                 // Install Package Provider NuGet if not installed
-                if (!CreatePSConnectionPrerequisiteProvider(line))
+                if (!CreatePSConnectionPrerequisiteProvider(target))
                 {
                     strFailureMessage = "PackageProvider";
                     return false;
                 }
             }
             // Check if Powershell Module PSWindowsUpdate is installed
-            if (!CheckPSConnectionPrerequisiteModule(line))
+            if (!CheckPSConnectionPrerequisiteModule(target))
             {
                 // Install Powershell Module PSWindowsUpdate
-                if (!CreatePSConnectionPrerequisiteModule(line))
+                if (!CreatePSConnectionPrerequisiteModule(target))
                 {
                     strFailureMessage = "PSWindowsUpdate";
                     return false;
                 }
             }
             // Check if Powershell Module PSWindowsUpdate is installed
-            if (!CheckPSConnectionPrerequisiteVirtualAccount(line))
+            if (!CheckPSConnectionPrerequisiteVirtualAccount(target))
             {
                 // Install Powershell Module PSWindowsUpdate
-                if (!CreatePSConnectionPrerequisiteVirtualAccount(line))
+                if (!CreatePSConnectionPrerequisiteVirtualAccount(target))
                 {
                     strFailureMessage = "VirtualAccount";
                     return false;
@@ -231,7 +251,7 @@ namespace RemoteUpdate
             strFailureMessage = "OK";
             return true;
         }
-        public static bool CheckPSConnectionPrerequisiteCredentials(int line)
+        public static bool CheckPSConnectionPrerequisiteCredentials(ConnectionTarget target)
         {
             var sessionState = InitialSessionState.CreateDefault();
             bool returnValue = false;
@@ -239,9 +259,9 @@ namespace RemoteUpdate
             {
                 psRunspace.Open();
                 Pipeline pipeline = psRunspace.CreatePipeline();
-                string tmpUsername = Global.TableRuntime.Rows[line]["Username"].ToString();
-                string tmpPassword = Global.TableRuntime.Rows[line]["Password"].ToString();
-                string tmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString();
+                string tmpUsername = target.Username;
+                string tmpPassword = target.Password;
+                string tmpServername = target.Server;
                 ConfigureRemotePipeline(pipeline, tmpServername, tmpUsername, tmpPassword, "$null = $env:COMPUTERNAME");
                 try
                 {
@@ -265,7 +285,7 @@ namespace RemoteUpdate
             }
             return returnValue;
         }
-        public static bool CheckPSConnectionPrerequisiteProvider(int line)
+        public static bool CheckPSConnectionPrerequisiteProvider(ConnectionTarget target)
         {
             var sessionState = InitialSessionState.CreateDefault();
             bool returnValue = false;
@@ -273,9 +293,9 @@ namespace RemoteUpdate
             {
                 psRunspace.Open();
                 Pipeline pipeline = psRunspace.CreatePipeline();
-                string tmpUsername = Global.TableRuntime.Rows[line]["Username"].ToString();
-                string tmpPassword = Global.TableRuntime.Rows[line]["Password"].ToString();
-                string tmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString();
+                string tmpUsername = target.Username;
+                string tmpPassword = target.Password;
+                string tmpServername = target.Server;
                 string tmpCommand = "Get-PackageProvider | Where {  $_.Name -eq 'NuGet' -and $_.Version -ge [version]('2.8.5.201') }";
                 ConfigureRemotePipeline(pipeline, tmpServername, tmpUsername, tmpPassword, tmpCommand);
                 try
@@ -300,7 +320,7 @@ namespace RemoteUpdate
             }
             return returnValue;
         }
-        public static bool CreatePSConnectionPrerequisiteProvider(int line)
+        public static bool CreatePSConnectionPrerequisiteProvider(ConnectionTarget target)
         {
             var sessionState = InitialSessionState.CreateDefault();
             bool returnValue = false;
@@ -308,9 +328,9 @@ namespace RemoteUpdate
             {
                 psRunspace.Open();
                 Pipeline pipeline = psRunspace.CreatePipeline();
-                string tmpUsername = Global.TableRuntime.Rows[line]["Username"].ToString();
-                string tmpPassword = Global.TableRuntime.Rows[line]["Password"].ToString();
-                string tmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString();
+                string tmpUsername = target.Username;
+                string tmpPassword = target.Password;
+                string tmpServername = target.Server;
                 string tmpCommand = "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force";
                 ConfigureRemotePipeline(pipeline, tmpServername, tmpUsername, tmpPassword, tmpCommand);
                 try
@@ -335,7 +355,7 @@ namespace RemoteUpdate
             }
             return returnValue;
         }
-        public static bool CheckPSConnectionPrerequisiteModule(int line)
+        public static bool CheckPSConnectionPrerequisiteModule(ConnectionTarget target)
         {
             var sessionState = InitialSessionState.CreateDefault();
             bool returnValue = false;
@@ -343,9 +363,9 @@ namespace RemoteUpdate
             {
                 psRunspace.Open();
                 Pipeline pipeline = psRunspace.CreatePipeline();
-                string tmpUsername = Global.TableRuntime.Rows[line]["Username"].ToString();
-                string tmpPassword = Global.TableRuntime.Rows[line]["Password"].ToString();
-                string tmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString();
+                string tmpUsername = target.Username;
+                string tmpPassword = target.Password;
+                string tmpServername = target.Server;
                 string tmpCommand = "Get-Module -ListAvailable -Name PSWindowsUpdate  | Where { $_.Version -ge [version]('2.1.1.2') }";
                 ConfigureRemotePipeline(pipeline, tmpServername, tmpUsername, tmpPassword, tmpCommand);
                 try
@@ -370,7 +390,7 @@ namespace RemoteUpdate
             }
             return returnValue;
         }
-        public static bool CreatePSConnectionPrerequisiteModule(int line)
+        public static bool CreatePSConnectionPrerequisiteModule(ConnectionTarget target)
         {
             var sessionState = InitialSessionState.CreateDefault();
             bool returnValue = false;
@@ -378,9 +398,9 @@ namespace RemoteUpdate
             {
                 psRunspace.Open();
                 Pipeline pipeline = psRunspace.CreatePipeline();
-                string tmpUsername = Global.TableRuntime.Rows[line]["Username"].ToString();
-                string tmpPassword = Global.TableRuntime.Rows[line]["Password"].ToString();
-                string tmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString();
+                string tmpUsername = target.Username;
+                string tmpPassword = target.Password;
+                string tmpServername = target.Server;
                 string tmpCommand = "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Install-Module PSWindowsUpdate -MinimumVersion 2.1.1.2 -Force";
                 ConfigureRemotePipeline(pipeline, tmpServername, tmpUsername, tmpPassword, tmpCommand);
                 try
@@ -405,7 +425,7 @@ namespace RemoteUpdate
             }
             return returnValue;
         }
-        public static bool CheckPSConnectionPrerequisiteVirtualAccount(int line)
+        public static bool CheckPSConnectionPrerequisiteVirtualAccount(ConnectionTarget target)
         {
             var sessionState = InitialSessionState.CreateDefault();
             bool returnValue = false;
@@ -413,10 +433,10 @@ namespace RemoteUpdate
             {
                 psRunspace.Open();
                 Pipeline pipeline = psRunspace.CreatePipeline();
-                string tmpUsername = Global.TableRuntime.Rows[line]["Username"].ToString();
-                string tmpPassword = Global.TableRuntime.Rows[line]["Password"].ToString();
-                string tmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString();
-                string tmpVirtualAccount = Global.TableSettings.Rows[0]["PSVirtualAccountName"].ToString();
+                string tmpUsername = target.Username;
+                string tmpPassword = target.Password;
+                string tmpServername = target.Server;
+                string tmpVirtualAccount = target.Configuration;
                 string tmpCommand = "Get-PSSessionConfiguration -Name " + QuotePowerShell(tmpVirtualAccount) + " -ErrorAction SilentlyContinue;";
                 ConfigureRemotePipeline(pipeline, tmpServername, tmpUsername, tmpPassword, tmpCommand);
                 try
@@ -441,7 +461,7 @@ namespace RemoteUpdate
             }
             return returnValue;
         }
-        public static bool CreatePSConnectionPrerequisiteVirtualAccount(int line)
+        public static bool CreatePSConnectionPrerequisiteVirtualAccount(ConnectionTarget target)
         {
             var sessionState = InitialSessionState.CreateDefault();
             bool returnValue = false;
@@ -449,10 +469,10 @@ namespace RemoteUpdate
             {
                 psRunspace.Open();
                 Pipeline pipeline = psRunspace.CreatePipeline();
-                string tmpUsername = Global.TableRuntime.Rows[line]["Username"].ToString();
-                string tmpPassword = Global.TableRuntime.Rows[line]["Password"].ToString();
-                string tmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString();
-                string tmpVirtualAccount = Global.TableSettings.Rows[0]["PSVirtualAccountName"].ToString();
+                string tmpUsername = target.Username;
+                string tmpPassword = target.Password;
+                string tmpServername = target.Server;
+                string tmpVirtualAccount = target.Configuration;
                 string path = QuotePowerShell(".\\" + tmpVirtualAccount + ".pssc");
                 string tmpCommand = "New-PSSessionConfigurationFile -RunAsVirtualAccount -Path " + path +
                     " -ErrorAction Stop; Register-PSSessionConfiguration -Name " + QuotePowerShell(tmpVirtualAccount) +
@@ -508,16 +528,13 @@ namespace RemoteUpdate
                 UpdateStatusGUI(line, "error", GridMainWindow);
             }
         }
-        public static void OpenPowerShellUpdate(int line, Grid GridMainWindow)
+        public static ProcessStartInfo CaptureUpdateOptions(int line, Grid GridMainWindow, ConnectionTarget target)
         {
-            GridMainWindow.Children.OfType<Button>().Where(btn => btn.Name.Equals("ButtonTime_" + line.ToString(Global.cultures), StringComparison.Ordinal)).FirstOrDefault().Visibility = System.Windows.Visibility.Visible;
-            GridMainWindow.Children.OfType<Button>().Where(btn => btn.Name.Equals("ButtonTime_" + line.ToString(Global.cultures), StringComparison.Ordinal)).FirstOrDefault().Content = DateTime.Now.ToString("HH:mm:ss", Global.cultures);
-            GridMainWindow.Children.OfType<Button>().Where(btn => btn.Name.Equals("ButtonStart_" + line.ToString(Global.cultures), StringComparison.Ordinal)).FirstOrDefault().Visibility = System.Windows.Visibility.Hidden;
-            string strTmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString().ToUpper(Global.cultures);
-            string strTmpUsername = Global.TableRuntime.Rows[line]["Username"].ToString();
-            string strTmpPassword = Global.TableRuntime.Rows[line]["Password"].ToString();
+            string strTmpServername = target.Server;
+            string strTmpUsername = target.Username;
+            string strTmpPassword = target.Password;
             string strTmpCredentials = "";
-            string strTmpVirtualAccount = Global.TableSettings.Rows[0]["PSVirtualAccountName"].ToString();
+            string strTmpVirtualAccount = target.Configuration;
             ProcessStartInfo startInfo = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"));
             startInfo.UseShellExecute = false;
 
@@ -567,9 +584,18 @@ namespace RemoteUpdate
             string strWUArgument = "Install-WindowsUpdate -Verbose " + WUArguments + Global.TableSettings.Rows[0]["PSWUCommands"].ToString();
             startInfo.Arguments += "Invoke-Command -ErrorAction Stop " + strTmpCredentials + "-ConfigurationName " + QuotePowerShell(strTmpVirtualAccount) + " -ComputerName " + QuotePowerShell(strTmpServername) + " { " + strWUArgument + " }";
 
+            PreparePowerShellProcess(startInfo, strTmpUsername, strTmpPassword);
+            return startInfo;
+        }
+
+        public static void OpenPowerShellUpdate(int line, Grid GridMainWindow, ConnectionTarget target, ProcessStartInfo startInfo)
+        {
+            string strTmpServername = target.Server;
+            GridMainWindow.Children.OfType<Button>().Where(btn => btn.Name.Equals("ButtonTime_" + line.ToString(Global.cultures), StringComparison.Ordinal)).FirstOrDefault().Visibility = System.Windows.Visibility.Visible;
+            GridMainWindow.Children.OfType<Button>().Where(btn => btn.Name.Equals("ButtonTime_" + line.ToString(Global.cultures), StringComparison.Ordinal)).FirstOrDefault().Content = DateTime.Now.ToString("HH:mm:ss", Global.cultures);
+            GridMainWindow.Children.OfType<Button>().Where(btn => btn.Name.Equals("ButtonStart_" + line.ToString(Global.cultures), StringComparison.Ordinal)).FirstOrDefault().Visibility = System.Windows.Visibility.Hidden;
             try
             {
-                PreparePowerShellProcess(startInfo, strTmpUsername, strTmpPassword);
                 var process = Process.Start(startInfo);
                 string pid = process.Id.ToString(Global.cultures);
                 Global.TableRuntime.Rows[line]["PID"] = pid;
@@ -582,6 +608,11 @@ namespace RemoteUpdate
                     {
                         var row = Global.TableRuntime.Rows[line];
                         if (row["PID"].ToString() != pid) return;
+                        if (!target.Matches(row))
+                        {
+                            row["PID"] = "";
+                            return;
+                        }
                         row["PID"] = exitCode == 0 ? "finished" : "error";
                         if (exitCode != 0)
                         {
@@ -600,10 +631,9 @@ namespace RemoteUpdate
                 UpdateStatusGUI(line, "error", GridMainWindow);
             }
         }
-        public static void AskPendingStatus(int line, Grid GridMainWindow)
+        public static string AskPendingStatus(ConnectionTarget target)
         {
             string strScriptBlock = @"
-            $scriptBlock = {
 function Test-RegistryKey {
     param
     (
@@ -668,52 +698,24 @@ foreach ($test in $tests) {
     }
 }
 return 'OK'
-}
             ";
 
-            if (Global.TableRuntime.Rows[line]["IP"].ToString().Length == 0) { return; }
-            string strTmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString();
-            string strTmpUsername = Global.TableRuntime.Rows[line]["Username"].ToString();
-            string strTmpPassword = Global.TableRuntime.Rows[line]["Password"].ToString();
-            var sessionState = InitialSessionState.CreateDefault();
-            using (var psRunspace = RunspaceFactory.CreateRunspace(sessionState))
+            using (var runspace = RunspaceFactory.CreateRunspace(InitialSessionState.CreateDefault()))
             {
-                // strScriptBlock = "$scriptBlock = { $env:COMPUTERNAME }";
-                psRunspace.Open();
-                Pipeline pipeline = psRunspace.CreatePipeline();
-                ConfigureRemotePipeline(pipeline, strTmpServername, strTmpUsername, strTmpPassword,
-                    strScriptBlock.Substring(strScriptBlock.IndexOf('{') + 1,
-                        strScriptBlock.LastIndexOf('}') - strScriptBlock.IndexOf('{') - 1));
-                try
+                runspace.Open();
+                using (var pipeline = runspace.CreatePipeline())
                 {
-                    var exResults = pipeline.Invoke();
-                    if (exResults.Count == 1)
+                    ConfigureRemotePipeline(pipeline, target.Server, target.Username, target.Password, strScriptBlock);
+                    var results = pipeline.Invoke();
+                    if (results.Count == 1)
                     {
-                        if (exResults[0].ToString().ToUpper(Global.cultures) == "REBOOT")
-                        {
-                            UpdateStatusGUI(line, "pending", GridMainWindow);
-                            WriteLogFile(0, "Server " + strTmpServername.ToUpper(Global.cultures) + " has a reboot pending");
-                        }
-                        else
-                        {
-                            UpdateStatusGUI(line, "clear", GridMainWindow);
-                            WriteLogFile(0, "Server " + strTmpServername.ToUpper(Global.cultures) + " has no reboot pending", true);
-                        }
+                        if (results[0].ToString() == "REBOOT") return "pending";
+                        if (results[0].ToString() == "OK") return "clear";
                     }
-                    else
-                    {
-                        UpdateStatusGUI(line, "error", GridMainWindow);
-                        WriteLogFile(2, "Too many results at reboot pending status for server " + strTmpServername.ToUpper(Global.cultures));
-                    }
-                }
-                catch (RuntimeException ee)
-                {
-                    UpdateStatusGUI(line, "error", GridMainWindow);
-                    Tasks.WriteLogFile(2, "Reboot Pending check error with " + strTmpServername + ": " + ee.Message, true);
-                    return;
+                    WriteLogFile(2, "Unexpected pending-reboot response from " + target.Server);
+                    return "error";
                 }
             }
-
         }
         public static string GetIPfromHostname(string Servername)
         {
