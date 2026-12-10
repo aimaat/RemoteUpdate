@@ -39,6 +39,7 @@ namespace RemoteUpdate
             Global.TableRuntime.Columns.Add("PID");
             // Get Grid to add more Controls
             GridMainWindow = ServerGrid;
+            TextBoxServer_0.TextChanged += ServerTextChanged;
             // Load Schema and Data from XML RemoteUpdateSettings.xml
             if (!Tasks.ReadXMLToTable(AppDomain.CurrentDomain.BaseDirectory + "RemoteUpdateSettings.xml", Global.TableSettings))
             {
@@ -153,6 +154,8 @@ namespace RemoteUpdate
                 // Enabled Checkbox creation
                 if (ii < ServerNumber) { tmpBool = Convert.ToBoolean(LoadTable.Rows[ii]["Enabled"], Global.cultures); }
                 CreateCheckbox("CheckboxEnabled_" + ii, 740, 30 * (ii + 1), tmpBool);
+                CreateButton("ButtonDelete_" + ii, "X", 26, 779, 30 * ii + 28, DeleteRow_Click,
+                    string.IsNullOrWhiteSpace(tmpText) ? Visibility.Hidden : Visibility.Visible);
                 // If Servernumber is Even, create Light Grey Rectangle Background
                 if ((ii + 1) % 2 == 0)
                 {
@@ -227,6 +230,7 @@ namespace RemoteUpdate
         /// <param name="e"></param>
         private void CheckBoxChangedServer(object sender, RoutedEventArgs e)
         {
+            if (movingRows) return;
             string strCheckBoxName = (sender as CheckBox).Name.Split('_')[0];
             var list = GridMainWindow.Children.OfType<CheckBox>().Where(cb => cb.Name == strCheckBoxName).FirstOrDefault();
             if (list.IsChecked == true)
@@ -347,6 +351,7 @@ namespace RemoteUpdate
                 TextWrapping = System.Windows.TextWrapping.NoWrap
             };
             Textbox1.LostFocus += TextboxLostFocus;
+            Textbox1.TextChanged += ServerTextChanged;
             GridMainWindow.Children.Add(Textbox1);
         }
         private void CreateLabel(string lblname, string lblContent, int lblheight, int lblwidth, int lblmarginleft, int lblmargintop, Visibility lblvisibility)
@@ -475,6 +480,15 @@ namespace RemoteUpdate
             await ResolveServerAsync(box).ConfigureAwait(true);
         }
 
+        private void ServerTextChanged(object sender, TextChangedEventArgs e)
+        {
+            var box = (TextBox)sender;
+            string buttonName = "ButtonDelete_" + box.Name.Split('_')[1];
+            var button = GridMainWindow.Children.OfType<Button>().FirstOrDefault(item => item.Name == buttonName);
+            if (button != null)
+                button.Visibility = string.IsNullOrWhiteSpace(box.Text) ? Visibility.Hidden : Visibility.Visible;
+        }
+
         private System.Threading.Tasks.Task ResolveServerAsync(TextBox box)
         {
             int line = int.Parse(box.Name.Split('_')[1], Global.cultures);
@@ -497,9 +511,9 @@ namespace RemoteUpdate
             await DnsSlots.WaitAsync().ConfigureAwait(true);
             try
             {
-                if (!IsLoaded || dnsRequests[line] != request || box.Text != server) return;
+                if (!IsLoaded || !dnsRequests.TryGetValue(line, out var current) || current != request || box.Text != server) return;
                 string address = await System.Threading.Tasks.Task.Run(() => Tasks.GetIPfromHostname(server)).ConfigureAwait(true);
-                if (IsLoaded && dnsRequests[line] == request && box.Text == server)
+                if (IsLoaded && dnsRequests.TryGetValue(line, out current) && current == request && box.Text == server)
                     row["IP"] = address;
             }
             finally
@@ -544,6 +558,7 @@ namespace RemoteUpdate
                 CreateComboBox("ComboBox_" + list.Length, 620, 30 * ((list.Length + 1) - 1) + 29, new SelectionChangedEventHandler(ComboBox_SelectionChanged));
                 // Enabled Checkbox creation
                 CreateCheckbox("CheckboxEnabled_" + list.Length, 740, 30 * (list.Length + 1), false);
+                CreateButton("ButtonDelete_" + list.Length, "X", 26, 779, 30 * list.Length + 28, DeleteRow_Click, Visibility.Hidden);
                 if ((list.Length + 1) % 2 == 0)
                 {
                     // Light Grey Rectangle creation
@@ -568,6 +583,87 @@ namespace RemoteUpdate
         private void UpdateServerGridHeight()
         {
             ServerGrid.MinHeight = Math.Max(200, 125 + Global.TableRuntime.Rows.Count * 30);
+        }
+
+        private bool movingRows;
+
+        private void DeleteRow_Click(object sender, RoutedEventArgs e)
+        {
+            int line = int.Parse(((Button)sender).Name.Split('_')[1], Global.cultures);
+            int last = Global.TableRuntime.Rows.Count - 1;
+            var boxes = GridMainWindow.Children.OfType<TextBox>().Where(box => box.Name.StartsWith("TextBoxServer_", StringComparison.Ordinal))
+                .ToDictionary(box => box.Name, StringComparer.Ordinal);
+            if (boxes["TextBoxServer_" + line].Text.Length == 0) return;
+            if (checkingRows.Count != 0 || Global.TableRuntime.Rows.Cast<System.Data.DataRow>()
+                .Any(row => int.TryParse(row["PID"].ToString(), out int ignored)))
+            {
+                MessageBox.Show(this, "Wait until the current server operations finish before deleting a row.");
+                return;
+            }
+
+            var checks = GridMainWindow.Children.OfType<CheckBox>().ToDictionary(box => box.Name, StringComparer.Ordinal);
+            var buttons = GridMainWindow.Children.OfType<Button>().ToDictionary(button => button.Name, StringComparer.Ordinal);
+            var combos = GridMainWindow.Children.OfType<ComboBox>().ToDictionary(combo => combo.Name, StringComparer.Ordinal);
+            string[] options = { "Accept", "Drivers", "Reboot", "GUI", "Mail", "Enabled" };
+            movingRows = true;
+            try
+            {
+                for (int index = line; index <= last; index++)
+                {
+                    Worker.InvalidateRow(index);
+                    dnsRequests[index] = new object();
+                    latestLookup.Remove(index);
+                }
+                for (int index = line; index < last; index++)
+                {
+                    Global.TableRuntime.Rows[index].ItemArray = Global.TableRuntime.Rows[index + 1].ItemArray;
+                    boxes["TextBoxServer_" + index].Text = boxes["TextBoxServer_" + (index + 1)].Text;
+                    foreach (string option in options)
+                        checks["Checkbox" + option + "_" + index].IsChecked = checks["Checkbox" + option + "_" + (index + 1)].IsChecked;
+                    combos["ComboBox_" + index].SelectedIndex = combos["ComboBox_" + (index + 1)].SelectedIndex;
+                    buttons["ButtonStart_" + index].Content = buttons["ButtonStart_" + (index + 1)].Content;
+                    HideTime(index);
+                }
+                if (last == 0)
+                {
+                    Global.TableRuntime.Rows[0].ItemArray = new object[Global.TableRuntime.Columns.Count];
+                    boxes["TextBoxServer_0"].Text = "";
+                    foreach (string option in options) checks["Checkbox" + option + "_0"].IsChecked = option == "GUI";
+                    HideTime(0);
+                }
+                else
+                {
+                    Worker.RemoveBackgroundWorker(last);
+                    Global.TableRuntime.Rows.RemoveAt(last);
+                    foreach (var element in GridMainWindow.Children.OfType<FrameworkElement>()
+                        .Where(item => item.Name.EndsWith("_" + last.ToString(Global.cultures), StringComparison.Ordinal)).ToArray())
+                        GridMainWindow.Children.Remove(element);
+                    dnsRequests.Remove(last);
+                }
+            }
+            finally
+            {
+                movingRows = false;
+            }
+            foreach (string option in options)
+            {
+                var master = checks["Checkbox" + option];
+                if (master.IsChecked == true && Enumerable.Range(0, Global.TableRuntime.Rows.Count)
+                    .Any(index => checks["Checkbox" + option + "_" + index].IsChecked != true))
+                {
+                    master.Unchecked -= CheckBoxChanged;
+                    master.IsChecked = false;
+                    master.Unchecked += CheckBoxChanged;
+                }
+            }
+            UpdateServerGridHeight();
+            Worker.TimerUpdateGrid_Tick(GridMainWindow);
+            for (int index = line; index < Global.TableRuntime.Rows.Count; index++)
+            {
+                var box = boxes["TextBoxServer_" + index];
+                if (box.Text.Length != 0 && Global.TableRuntime.Rows[index]["IP"].ToString().Length == 0)
+                    _ = ResolveServerAsync(box);
+            }
         }
         private void GetCredentials(object sender, RoutedEventArgs e)
         {
@@ -749,6 +845,7 @@ namespace RemoteUpdate
         }
         private void CheckboxChangedGUIAccept(object sender, RoutedEventArgs e)
         {
+            if (movingRows) return;
             string strCheckBoxName = (sender as CheckBox).Name.Split('_')[0];
             string line = (sender as CheckBox).Name.Split('_')[1];
             bool bCheckBoxState = (bool)(sender as CheckBox).IsChecked;
@@ -891,6 +988,7 @@ namespace RemoteUpdate
 
         private void ComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
+            if (movingRows) return;
             string strline = (sender as ComboBox).Name.Split('_')[1];
             if (strline == "All")
             {

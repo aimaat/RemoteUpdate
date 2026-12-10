@@ -16,6 +16,10 @@ namespace RemoteUpdate
     class Worker
     {
         private static readonly CancellationTokenSource Shutdown = new CancellationTokenSource();
+        private static readonly System.Collections.Generic.Dictionary<int, CancellationTokenSource> RowWorkers =
+            new System.Collections.Generic.Dictionary<int, CancellationTokenSource>();
+        private static readonly System.Collections.Generic.Dictionary<int, int> RowVersions =
+            new System.Collections.Generic.Dictionary<int, int>();
 
         public static void Stop()
         {
@@ -23,45 +27,42 @@ namespace RemoteUpdate
             Global.TimerUpdateGrid.Stop();
         }
 
-        private static async Task MonitorAsync(Action tick, int delay, int interval)
+        private static async Task MonitorAsync(Action tick, int delay, int interval, CancellationToken token)
         {
             try
             {
-                await Task.Delay(delay, Shutdown.Token).ConfigureAwait(false);
-                while (!Shutdown.IsCancellationRequested)
+                await Task.Delay(delay, token).ConfigureAwait(false);
+                while (!token.IsCancellationRequested)
                 {
                     try { tick(); }
                     catch (Exception error) when (error is System.Management.Automation.RuntimeException || error is System.Management.Automation.Runspaces.InvalidRunspaceStateException || error is PingException || error is ArgumentException || error is InvalidOperationException || error is FormatException)
                     {
                         Tasks.WriteLogFile(2, "Monitoring failed: " + error.Message, true);
                     }
-                    await Task.Delay(interval, Shutdown.Token).ConfigureAwait(false);
+                    await Task.Delay(interval, token).ConfigureAwait(false);
                 }
             }
-            catch (OperationCanceledException) when (Shutdown.IsCancellationRequested) { }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         }
         public static void CreateBackgroundWorker(int line)
         {
-            CreateBackgroundWorkerUptime(line);
-            CreateBackgroundWorkerPing(line);
+            var source = CancellationTokenSource.CreateLinkedTokenSource(Shutdown.Token);
+            RowWorkers.Add(line, source);
+            _ = MonitorAsync(() => Uptime_Tick(line), 10000, 30000, source.Token);
+            _ = MonitorAsync(() => Ping_Tick(line), 1000, 5000, source.Token);
         }
-        /// <summary>
-        /// Create a new BackgroundWorker for Uptime of the host xyz
-        /// </summary>
-        /// <param name="trline"></param>
-        public static void CreateBackgroundWorkerUptime(int line)
+        public static void InvalidateRow(int line)
         {
-            _ = MonitorAsync(() => Uptime_Tick(line), 10000, 30000);
-            Tasks.WriteLogFile(0, "BackgroundWorker Uptime for row " + (line + 1) + " created", true);
+            RowVersions.TryGetValue(line, out int version);
+            RowVersions[line] = version + 1;
         }
-        /// <summary>
-        /// Create a new BackgroundWorker for Ping of the host xyz
-        /// </summary>
-        /// <param name="trline"></param>
-        public static void CreateBackgroundWorkerPing(int line)
+        public static void RemoveBackgroundWorker(int line)
         {
-            _ = MonitorAsync(() => Ping_Tick(line), 1000, 5000);
-            Tasks.WriteLogFile(0, "BackgroundWorker Ping for row " + (line + 1) + " created", true);
+            InvalidateRow(line);
+            var source = RowWorkers[line];
+            RowWorkers.Remove(line);
+            source.Cancel();
+            source.Dispose();
         }
         private sealed class HostSnapshot
         {
@@ -69,6 +70,7 @@ namespace RemoteUpdate
             internal string Address;
             internal string User;
             internal string Password;
+            internal int Version;
         }
 
         private static HostSnapshot ReadHost(int line, bool includeCredentials)
@@ -79,8 +81,10 @@ namespace RemoteUpdate
             {
                 if (line >= Global.TableRuntime.Rows.Count) return null;
                 var row = Global.TableRuntime.Rows[line];
+                RowVersions.TryGetValue(line, out int version);
                 return new HostSnapshot
                 {
+                    Version = version,
                     Server = row["Servername"].ToString(),
                     Address = row["IP"].ToString(),
                     User = includeCredentials ? row["Username"].ToString() : null,
@@ -96,6 +100,8 @@ namespace RemoteUpdate
             dispatcher.BeginInvoke(new Action(() =>
             {
                 if (line >= Global.TableRuntime.Rows.Count) return;
+                RowVersions.TryGetValue(line, out int version);
+                if (version != host.Version) return;
                 var row = Global.TableRuntime.Rows[line];
                 if (row["Servername"].ToString() != host.Server || row["IP"].ToString() != host.Address) return;
                 if (host.User != null && (row["Username"].ToString() != host.User || row["Password"].ToString() != host.Password)) return;

@@ -5,7 +5,7 @@
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:local="clr-namespace:RemoteUpdate"
         mc:Ignorable="d"
-        Title="RemoteUpdate Settings" Height="310" Width="300" ResizeMode="CanMinimize" Icon="Pictures\RemoteUpdate.png" Background="#FFCDC8C8" WindowStartupLocation="CenterOwner">
+        Title="RemoteUpdate Settings" Height="310" Width="300" ResizeMode="CanMinimize" Icon="Pictures\RemoteUpdate.png" Style="{StaticResource DialogWindowStyle}" WindowStartupLocation="CenterOwner">
     <Grid>
         <Label x:Name="LabelSMTPSettings" Content="SMTP Server Settings" HorizontalAlignment="Left" Margin="10,0,0,0" VerticalAlignment="Top"/>
         <Label x:Name="LabelSMTPServer" Content="Server:" HorizontalAlignment="Left" Margin="10,22,0,0" VerticalAlignment="Top"/>
@@ -17,7 +17,7 @@
         <Label x:Name="LabelMailTo" Content="To:" HorizontalAlignment="Left" Margin="10,73,0,0" VerticalAlignment="Top"/>
         <TextBox x:Name="TextboxMailTo" Height="20" Margin="55,78,15,0" TextWrapping="NoWrap" Text="" VerticalAlignment="Top"/>
         <Button x:Name="ButtonSendMail" Content="Send Test" Margin="0,104,15,0" Height="20" VerticalAlignment="Top" Click="ButtonSendMail_Click" HorizontalAlignment="Right" Width="75"/>
-        <Line X1="10" Y1="134" X2="272" Y2="134" Stroke="Black" StrokeThickness="1" />
+        <Line X1="10" Y1="134" X2="272" Y2="134" Stroke="#FFCBD5E1" StrokeThickness="1" />
         <Label x:Name="LabelApplicationSettings" Content="Application Settings" HorizontalAlignment="Left" Margin="10,135,0,0" VerticalAlignment="Top"/>
         <Label x:Name="LabelVirtualAccount" Content="PS Virtual Account:" HorizontalAlignment="Left" Margin="10,158,0,0" VerticalAlignment="Top" ToolTip="Powershell Virtual Account Name" />
         <TextBox x:Name="TextboxVirtualAccount" Height="20" Margin="125,162,15,0" TextWrapping="NoWrap" Text="VirtualAccount" VerticalAlignment="Top"/>
