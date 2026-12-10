@@ -16,6 +16,8 @@ namespace RemoteUpdate
     {
         // MainWindow Grid
         internal Grid GridMainWindow;
+        private string[] savedConfiguration;
+        private bool hasUnreadableCredentials;
         public MainWindow()
         {
             InitializeComponent();
@@ -97,6 +99,7 @@ namespace RemoteUpdate
                 dtrow["IP"] = Tasks.GetIPfromHostname(LoadTable.Rows[0]["Server"].ToString());
                 dtrow["Username"] = LoadTable.Rows[0]["Username"].ToString();
                 dtrow["Password"] = Tasks.Decrypt(LoadTable.Rows[0]["Password"].ToString(), LoadTable.Rows[0]["Server"].ToString());
+                hasUnreadableCredentials |= LoadTable.Rows[0]["Password"].ToString().Length > 0 && dtrow["Password"].ToString().Length == 0;
                 dtrow["Ping"] = "";
                 dtrow["Uptime"] = "";
                 Global.TableRuntime.Rows.Add(dtrow);
@@ -171,6 +174,7 @@ namespace RemoteUpdate
                     dtrow["IP"] = Tasks.GetIPfromHostname(LoadTable.Rows[ii]["Server"].ToString());
                     dtrow["Username"] = LoadTable.Rows[ii]["Username"].ToString();
                     dtrow["Password"] = Tasks.Decrypt(LoadTable.Rows[ii]["Password"].ToString(), LoadTable.Rows[ii]["Server"].ToString());
+                    hasUnreadableCredentials |= LoadTable.Rows[ii]["Password"].ToString().Length > 0 && dtrow["Password"].ToString().Length == 0;
                     dtrow["Ping"] = "";
                     dtrow["Uptime"] = "";
                 }
@@ -188,11 +192,11 @@ namespace RemoteUpdate
             Tasks.WriteLogFile(0, "Timer for Grid Update created", true);
             // Check WinRM Status and write Info Message into Label
             SetWinRMStatus();
-            Worker.CreateBackgroundWorkerProcess();
             new System.Threading.Tasks.Task(Tasks.CheckLatestVersion).Start();
             // Add Items to first and last Combobox
             ComboBox_0.ItemsSource = new System.Collections.Generic.List<string> { "Update", "Pending", "Reboot", "Script" };
             ComboBox_All.ItemsSource = new System.Collections.Generic.List<string> { "Update All", "Pending All", "Reboot All", "Script All" };
+            savedConfiguration = CaptureConfiguration().ToArray();
         }
         /// <summary>
         /// Function to change all Checkboxes IsChecked Status in the same name range
@@ -235,6 +239,18 @@ namespace RemoteUpdate
         }
         private void SaveSettings(object sender, EventArgs e)
         {
+            TrySaveSettings();
+        }
+
+        private bool TrySaveSettings()
+        {
+            if (hasUnreadableCredentials && MessageBox.Show(
+                "Some saved passwords could not be decrypted. Saving will replace them with the passwords currently shown. Continue?",
+                Properties.Resources.ResourceManager.GetString("UnsavedChangesTitle", Global.cultures),
+                MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+            {
+                return false;
+            }
             bool bIsCredential = false;
             using (System.Data.DataTable SaveTable = new System.Data.DataTable("RemoteUpdateServer"))
             {
@@ -264,8 +280,13 @@ namespace RemoteUpdate
                 {
                     if (!GetPassword(true, out strEncryptionPassword))
                     {
-                        return;
+                        return false;
                     }
+                }
+                if (bIsCredential && strEncryptionPassword.Length == 0)
+                {
+                    MessageBox.Show("Enter a password to protect the saved credentials.");
+                    return false;
                 }
                 // Create DataTable to write it to XML
                 for (int ii = 0; ii < tblist.Count(); ii++)
@@ -283,7 +304,13 @@ namespace RemoteUpdate
                     dtrow["Username"] = Global.TableRuntime.Rows[ii]["Username"].ToString();
                     if (strEncryptionPassword.Length > 0)
                     {
-                        dtrow["Password"] = Tasks.Encrypt(Global.TableRuntime.Rows[ii]["Password"].ToString(), tmpServername, strEncryptionPassword);
+                        string encrypted = Tasks.Encrypt(tmpPassword, tmpServername, strEncryptionPassword);
+                        if (tmpPassword.Length > 0 && encrypted.Length == 0)
+                        {
+                            MessageBox.Show("Could not encrypt the credentials. The server list was not saved.");
+                            return false;
+                        }
+                        dtrow["Password"] = encrypted;
                     }
                     else
                     {
@@ -292,9 +319,20 @@ namespace RemoteUpdate
                     dtrow["Enabled"] = GridMainWindow.Children.OfType<CheckBox>().Where(cb => cb.Name == "CheckboxEnabled_" + ii).FirstOrDefault().IsChecked;
                     SaveTable.Rows.Add(dtrow);
                 }
-                Tasks.WriteTableToXML(SaveTable, System.AppDomain.CurrentDomain.BaseDirectory + "RemoteUpdateServer.xml");
+                if (!Tasks.WriteTableToXML(SaveTable, AppDomain.CurrentDomain.BaseDirectory + "RemoteUpdateServer.xml"))
+                {
+                    MessageBox.Show("Could not save the server list.");
+                    return false;
+                }
             }
-            Tasks.WriteTableToXML(Global.TableSettings, System.AppDomain.CurrentDomain.BaseDirectory + "RemoteUpdateSettings.xml");
+            hasUnreadableCredentials = false;
+            if (!Tasks.WriteTableToXML(Global.TableSettings, AppDomain.CurrentDomain.BaseDirectory + "RemoteUpdateSettings.xml"))
+            {
+                MessageBox.Show("Server list saved, but application settings could not be saved.");
+                return false;
+            }
+            savedConfiguration = CaptureConfiguration().ToArray();
+            return true;
         }
         private void CreateTextbox(string tbname, string tbtext, int tbheight, int tbwidth, int tbmarginleft, int tbmargintop)
         {
@@ -494,7 +532,7 @@ namespace RemoteUpdate
             AskCred.Title = tmpServer + " Credentials";
             AskCred.ShowDialog();
         }
-        private bool GetPassword(bool bEncrypt, out string strCryptPassword)
+        private static bool GetPassword(bool bEncrypt, out string strCryptPassword)
         {
             Password AskPassword = new Password(bEncrypt);
             if (AskPassword.ShowDialog() == true)
@@ -760,104 +798,28 @@ namespace RemoteUpdate
             GridMainWindow.Children.OfType<GifImage>().Where(gif => gif.Name.Equals("gifImage_" + line.ToString(Global.cultures), StringComparison.Ordinal)).FirstOrDefault().Visibility = System.Windows.Visibility.Hidden;
         }
 
+        private System.Collections.Generic.IEnumerable<string> CaptureConfiguration()
+        {
+            foreach (object value in Global.TableSettings.Rows[0].ItemArray)
+                yield return value.ToString();
+            for (int line = 0; line < Global.TableRuntime.Rows.Count; line++)
+            {
+                var server = GridMainWindow.Children.OfType<TextBox>().First(tb => tb.Name == "TextBoxServer_" + line);
+                if (server.Text.Length == 0) continue;
+                yield return server.Text;
+                yield return Global.TableRuntime.Rows[line]["Username"].ToString();
+                yield return Global.TableRuntime.Rows[line]["Password"].ToString();
+                foreach (string option in new[] { "Accept", "Drivers", "Reboot", "GUI", "Mail", "Enabled" })
+                    yield return GridMainWindow.Children.OfType<CheckBox>().First(cb => cb.Name == "Checkbox" + option + "_" + line).IsChecked.ToString();
+            }
+        }
+
         private void RemoteUpdate_Closing(object sender, System.ComponentModel.CancelEventArgs e)
         {
-            // Check if actual table is different than original file
-            using (System.Data.DataTable LoadTable = new System.Data.DataTable())
-            {
-                // Load Data from XML RemoteUpdateServer.xml
-                bool bReadXML = Tasks.ReadXMLToTable(AppDomain.CurrentDomain.BaseDirectory + "RemoteUpdateServer.xml", LoadTable);
-                // Check if XML read is true and if the rowscount is greater than 0 otherwise exit RemoteUpdate
-                if (bReadXML == true && LoadTable.Rows.Count > 0)
-                {
-                    // temporary bool for status if the values have changed from the xml
-                    bool bIsChanged = false;
-                    // Check if the row counts are the same. if not something has changed for sure and therefore set the bIsChanged to true
-                    if (LoadTable.Rows.Count != Global.TableRuntime.Rows.Count - 1)
-                    {
-                        bIsChanged = true;
-                        // otherwise check each field
-                    }
-                    else
-                    {
-                        for (int ii = 0; ii < LoadTable.Rows.Count; ii++)
-                        {
-                            // Check Servername
-                            if (LoadTable.Rows[ii]["Server"].ToString() != Global.TableRuntime.Rows[ii]["Servername"].ToString())
-                            {
-                                bIsChanged = true;
-                                break;
-                            }
-                            // Check Username
-                            if (LoadTable.Rows[ii]["Username"].ToString() != Global.TableRuntime.Rows[ii]["Username"].ToString())
-                            {
-                                bIsChanged = true;
-                                break;
-                            }
-                            // Check Password
-                            if (Tasks.Decrypt(LoadTable.Rows[ii]["Password"].ToString(), LoadTable.Rows[ii]["Server"].ToString()) != Global.TableRuntime.Rows[ii]["Password"].ToString())
-                            {
-                                bIsChanged = true;
-                                break;
-                            }
-                            // Check AcceptAll Checkbox
-                            if (LoadTable.Rows[ii]["Accept"].ToString() != GridMainWindow.Children.OfType<CheckBox>().Where(cb => cb.Name == "CheckboxAccept_" + ii).FirstOrDefault().IsChecked.ToString())
-                            {
-                                bIsChanged = true;
-                                break;
-                            }
-                            // Check Drivers Checkbox
-                            if (LoadTable.Rows[ii]["Drivers"].ToString() != GridMainWindow.Children.OfType<CheckBox>().Where(cb => cb.Name == "CheckboxDrivers_" + ii).FirstOrDefault().IsChecked.ToString())
-                            {
-                                bIsChanged = true;
-                                break;
-                            }
-                            // Check Reboot Checkbox
-                            if (LoadTable.Rows[ii]["Reboot"].ToString() != GridMainWindow.Children.OfType<CheckBox>().Where(cb => cb.Name == "CheckboxReboot_" + ii).FirstOrDefault().IsChecked.ToString())
-                            {
-                                bIsChanged = true;
-                                break;
-                            }
-                            // Check GUI Checkbox
-                            if (LoadTable.Rows[ii]["GUI"].ToString() != GridMainWindow.Children.OfType<CheckBox>().Where(cb => cb.Name == "CheckboxGUI_" + ii).FirstOrDefault().IsChecked.ToString())
-                            {
-                                bIsChanged = true;
-                                break;
-                            }
-                            // Check Mail Checkbox
-                            if (LoadTable.Rows[ii]["Mail"].ToString() != GridMainWindow.Children.OfType<CheckBox>().Where(cb => cb.Name == "CheckboxMail_" + ii).FirstOrDefault().IsChecked.ToString())
-                            {
-                                bIsChanged = true;
-                                break;
-                            }
-                            // Check Enabled Checkbox
-                            if (LoadTable.Rows[ii]["Enabled"].ToString() != GridMainWindow.Children.OfType<CheckBox>().Where(cb => cb.Name == "CheckboxEnabled_" + ii).FirstOrDefault().IsChecked.ToString())
-                            {
-                                bIsChanged = true;
-                                break;
-                            }
-                        }
-                    }
-                    // If Result is different ask if you want to save
-                    if (bIsChanged)
-                    {
-                        MessageBoxResult dialogResult = MessageBox.Show("There are unsaved changes. Do you want to save them?", Properties.Resources.ResourceManager.GetString("UnsavedChangesTitle", Global.cultures), System.Windows.MessageBoxButton.YesNoCancel);
-                        if (dialogResult == MessageBoxResult.Yes)
-                        {
-                            SaveSettings(sender, e);
-                        }
-                        else if (dialogResult == MessageBoxResult.Cancel)
-                        {
-                            e.Cancel = true;
-                            return;
-                        }
-                    }
-                }
-                else
-                {   // close RemoteUpdate
-                    return;
-                }
-            }
+            if (savedConfiguration == null || savedConfiguration.SequenceEqual(CaptureConfiguration())) return;
+            var choice = MessageBox.Show("There are unsaved changes. Do you want to save them?",
+                Properties.Resources.ResourceManager.GetString("UnsavedChangesTitle", Global.cultures), MessageBoxButton.YesNoCancel);
+            e.Cancel = choice == MessageBoxResult.Cancel || (choice == MessageBoxResult.Yes && !TrySaveSettings());
         }
     }
 }

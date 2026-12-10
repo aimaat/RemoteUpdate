@@ -63,145 +63,100 @@ namespace RemoteUpdate
             _ = MonitorAsync(() => Ping_Tick(line), 1000, 5000);
             Tasks.WriteLogFile(0, "BackgroundWorker Ping for row " + (line + 1) + " created", true);
         }
-        public static void CreateBackgroundWorkerProcess()
+        private sealed class HostSnapshot
         {
-            _ = MonitorAsync(Process_Tick, 30000, 20000);
-            Tasks.WriteLogFile(0, "BackgroundWorker Process created", true);
+            internal string Server;
+            internal string Address;
+            internal string User;
+            internal string Password;
         }
+
+        private static HostSnapshot ReadHost(int line, bool includeCredentials)
+        {
+            var dispatcher = Global.TimerUpdateGrid.Dispatcher;
+            if (Shutdown.IsCancellationRequested || dispatcher.HasShutdownStarted) return null;
+            return dispatcher.Invoke(() =>
+            {
+                if (line >= Global.TableRuntime.Rows.Count) return null;
+                var row = Global.TableRuntime.Rows[line];
+                return new HostSnapshot
+                {
+                    Server = row["Servername"].ToString(),
+                    Address = row["IP"].ToString(),
+                    User = includeCredentials ? row["Username"].ToString() : null,
+                    Password = includeCredentials ? row["Password"].ToString() : null
+                };
+            });
+        }
+
+        private static void PublishStatus(int line, HostSnapshot host, string column, string value)
+        {
+            var dispatcher = Global.TimerUpdateGrid.Dispatcher;
+            if (Shutdown.IsCancellationRequested || dispatcher.HasShutdownStarted) return;
+            dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (line >= Global.TableRuntime.Rows.Count) return;
+                var row = Global.TableRuntime.Rows[line];
+                if (row["Servername"].ToString() != host.Server || row["IP"].ToString() != host.Address) return;
+                if (host.User != null && (row["Username"].ToString() != host.User || row["Password"].ToString() != host.Password)) return;
+                row[column] = value;
+            }));
+        }
+
         public static void Ping_Tick(int line)
         {
-            var row = ReadRow(line);
-            if (row == null) return;
-            string strTmpIP = row["IP"].ToString();
-            string strTmpServername = row["Servername"].ToString();
-            if (strTmpIP.Length == 0 && strTmpServername.Length == 0)
+            var host = ReadHost(line, false);
+            if (host == null || host.Server.Length == 0) return;
+            string status = "noIP";
+            if (host.Address.Length != 0)
             {
-                return;
-            }
-            if (strTmpIP.Length == 0)
-            {
-                Tasks.LockAndWriteDataTable(Global.TableRuntime, line, "Ping", "noIP", 100);
-                return;
-            }
-            try
-            {
-            using (Ping pingSender = new Ping())
-            {
-            PingOptions options = new PingOptions();
-            options.DontFragment = true;
-            byte[] buffer = Encoding.ASCII.GetBytes("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-            PingReply reply = pingSender.Send(strTmpIP, 1000, buffer, options);
-                if (reply.Status == IPStatus.Success)
-                {
-                    Tasks.LockAndWriteDataTable(Global.TableRuntime, line, "Ping", "true", 100);
-                }
-                else
-                {
-                    Tasks.LockAndWriteDataTable(Global.TableRuntime, line, "Ping", "false", 100);
-                }
-            }
-            }
-            catch (PingException ee)
-            {
-                Tasks.LockAndWriteDataTable(Global.TableRuntime, line, "Ping", "false", 100);
-                Tasks.WriteLogFile(2, "Ping error with " + strTmpServername + "/" + strTmpIP + ": " + ee.Message, true);
-                return;
-            }
-        }
-        public static void Uptime_Tick(int line)
-        {
-            var row = ReadRow(line);
-            if (row == null || row["IP"].ToString().Length == 0) return;
-            string strTmpServername = row["Servername"].ToString();
-            string strTmpUsername = row["Username"].ToString();
-            string strTmpPassword = row["Password"].ToString();
-            var sessionState = InitialSessionState.CreateDefault();
-            using (var psRunspace = RunspaceFactory.CreateRunspace(sessionState))
-            {
-                psRunspace.Open();
-                using (Pipeline pipeline = psRunspace.CreatePipeline())
-                {
-                if (strTmpUsername.Length != 0 && strTmpPassword.Length != 0)
-                {
-                    using (var password = new System.Security.SecureString())
-                    {
-                        foreach (char character in strTmpPassword) password.AppendChar(character);
-                        password.MakeReadOnly();
-                        psRunspace.SessionStateProxy.SetVariable("Cred", new System.Management.Automation.PSCredential(strTmpUsername, password));
-                    }
-                    psRunspace.SessionStateProxy.SetVariable("TargetComputer", strTmpServername);
-                    pipeline.Commands.AddScript("Invoke-Command -Credential $Cred -ComputerName $TargetComputer { (get-date) - (gcim Win32_OperatingSystem).LastBootUpTime };");
-                }
-                else
-                {
-                    psRunspace.SessionStateProxy.SetVariable("TargetComputer", strTmpServername);
-                    pipeline.Commands.AddScript("Invoke-Command -ComputerName $TargetComputer { (get-date) - (gcim Win32_OperatingSystem).LastBootUpTime };");
-                }
                 try
                 {
-                    var exResults = pipeline.Invoke();
-                    if (exResults.Count != 0)
+                    using (var ping = new Ping())
                     {
-                        TimeSpan tstmp = TimeSpan.Parse(exResults[0].BaseObject.ToString(), Global.cultures);
-                        Tasks.LockAndWriteDataTable(Global.TableRuntime, line, "Uptime", tstmp.Days + "d " + tstmp.Hours + "h " + tstmp.Minutes + "m", 100);
-                    }
-                    else
-                    {
-                        Tasks.LockAndWriteDataTable(Global.TableRuntime, line, "Uptime", "no connection", 100);
+                        var reply = ping.Send(host.Address, 1000, PingBuffer, new PingOptions { DontFragment = true });
+                        status = reply.Status == IPStatus.Success ? "true" : "false";
                     }
                 }
-                catch (InvalidPipelineStateException ee)
+                catch (PingException error)
                 {
-                    Tasks.WriteLogFile(2, "Uptime check error with " + strTmpServername + ": " + ee.Message, true);
-                    return;
-                }
+                    status = "false";
+                    Tasks.WriteLogFile(2, "Ping error with " + host.Server + ": " + error.Message, true);
                 }
             }
+            PublishStatus(line, host, "Ping", status);
         }
-        private static DataRow ReadRow(int line)
-        {
-            var dispatcher = System.Windows.Application.Current.Dispatcher;
-            if (Shutdown.IsCancellationRequested || dispatcher.HasShutdownStarted) return null;
-            return dispatcher.Invoke(() => line < Global.TableRuntime.Rows.Count
-                ? Global.TableRuntime.Copy().Rows[line] : null);
-        }
-        public static void Process_Tick()
-        {
-            var dispatcher = System.Windows.Application.Current.Dispatcher;
-            if (Shutdown.IsCancellationRequested || dispatcher.HasShutdownStarted) return;
-            using (var snapshot = dispatcher.Invoke(() => Global.TableRuntime.Copy()))
-            for (int ii = 0; ii < snapshot.Rows.Count; ii++)
-            {
-                string tmpPID = snapshot.Rows[ii]["PID"].ToString();
-                if (tmpPID.Length > 0)
-                {
-                    if (tmpPID != "error" && tmpPID != "finished")
-                    {
-                        try
-                        {
-                            using (Process tmpProcess = Process.GetProcessById(int.Parse(tmpPID, Global.cultures))) { }
-                        }
-                        catch (ArgumentException)
-                        {
-                            Tasks.LockAndWriteDataTable(Global.TableRuntime, ii, "PID", "finished", 100);
-                        }
-                    }
-                }
-            }
 
-        }
-        public static void BackgroundWorkerUptime(int line)
+        private static readonly byte[] PingBuffer = Encoding.ASCII.GetBytes("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+
+        public static void Uptime_Tick(int line)
         {
-            CreateBackgroundWorkerUptime(line);
+            var host = ReadHost(line, true);
+            if (host == null || host.Address.Length == 0) return;
+            string status = "no connection";
+            try
+            {
+                using (var runspace = RunspaceFactory.CreateRunspace(InitialSessionState.CreateDefault()))
+                {
+                    runspace.Open();
+                    using (var pipeline = runspace.CreatePipeline())
+                    {
+                        Tasks.ConfigureRemotePipeline(pipeline, host.Server, host.User, host.Password,
+                            "(Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime");
+                        var results = pipeline.Invoke();
+                        TimeSpan uptime;
+                        if (results.Count == 1 && TimeSpan.TryParse(results[0].ToString(), Global.cultures, out uptime))
+                            status = uptime.Days + "d " + uptime.Hours + "h " + uptime.Minutes + "m";
+                    }
+                }
+            }
+            catch (Exception error) when (error is System.Management.Automation.RuntimeException || error is InvalidOperationException)
+            {
+                Tasks.WriteLogFile(2, "Uptime check error with " + host.Server + ": " + error.Message, true);
+            }
+            PublishStatus(line, host, "Uptime", status);
         }
-        public static void BackgroundWorkerPing(int line)
-        {
-            CreateBackgroundWorkerPing(line);
-        }
-        public static void BackgroundWorkerProcess()
-        {
-            CreateBackgroundWorkerProcess();
-        }
+
         public static void TimerUpdateGrid_Tick(Grid GridMainWindow)
         {
             Global.TimerUpdateGrid.Stop();

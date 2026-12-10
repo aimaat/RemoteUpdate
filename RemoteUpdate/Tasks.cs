@@ -54,10 +54,10 @@ namespace RemoteUpdate
         }
         private static string QuotePowerShell(string value)
         {
-            return "'" + value.Replace("'", "''") + "'";
+            return "'" + System.Management.Automation.Language.CodeGeneration.EscapeSingleQuotedStringContent(value) + "'";
         }
 
-        private static void ConfigureRemotePipeline(Pipeline pipeline, string server, string username,
+        internal static void ConfigureRemotePipeline(Pipeline pipeline, string server, string username,
             string password, string script, string configuration = null)
         {
             var command = new Command("Invoke-Command");
@@ -117,6 +117,7 @@ namespace RemoteUpdate
         }
         public static string Decrypt(string cipherText, string strServername)
         {
+            if (string.IsNullOrEmpty(cipherText)) return "";
             try
             {
                 string EncryptionKey = Global.strDecryptionPassword;
@@ -452,7 +453,10 @@ namespace RemoteUpdate
                 string tmpPassword = Global.TableRuntime.Rows[line]["Password"].ToString();
                 string tmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString();
                 string tmpVirtualAccount = Global.TableSettings.Rows[0]["PSVirtualAccountName"].ToString();
-                string tmpCommand = "New-PSSessionConfigurationFile -RunAsVirtualAccount -Path .\\" + tmpVirtualAccount + ".pssc; Register-PSSessionConfiguration -Name '" + tmpVirtualAccount + "' -Path .\\" + tmpVirtualAccount + ".pssc -Force;";
+                string path = QuotePowerShell(".\\" + tmpVirtualAccount + ".pssc");
+                string tmpCommand = "New-PSSessionConfigurationFile -RunAsVirtualAccount -Path " + path +
+                    " -ErrorAction Stop; Register-PSSessionConfiguration -Name " + QuotePowerShell(tmpVirtualAccount) +
+                    " -Path " + path + " -Force -ErrorAction Stop;";
                 ConfigureRemotePipeline(pipeline, tmpServername, tmpUsername, tmpPassword, tmpCommand);
                 try
                 {
@@ -474,12 +478,8 @@ namespace RemoteUpdate
             string strTmpUsername = Global.TableRuntime.Rows[line]["Username"].ToString();
             string strTmpPassword = Global.TableRuntime.Rows[line]["Password"].ToString();
             string strTmpCredentials = "";
-            ProcessStartInfo startInfo = new ProcessStartInfo(@"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+            ProcessStartInfo startInfo = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"));
             startInfo.UseShellExecute = false;
-            startInfo.EnvironmentVariables.Add("RedirectStandardOutput", "true");
-            startInfo.EnvironmentVariables.Add("RedirectStandardError", "true");
-            startInfo.EnvironmentVariables.Add("UseShellExecute", "false");
-            startInfo.EnvironmentVariables.Add("CreateNoWindow", "false");
             if ((bool)GridMainWindow.Children.OfType<CheckBox>().Where(cb => cb.Name.Equals("CheckboxGUI_" + line.ToString(Global.cultures), StringComparison.Ordinal)).FirstOrDefault().IsChecked)
             {
                 startInfo.Arguments = "-noexit ";
@@ -489,23 +489,23 @@ namespace RemoteUpdate
                 startInfo.Arguments = "-WindowStyle Hidden ";
             }
             startInfo.Arguments += "$pshost = get-host; $pswindow = $pshost.ui.rawui; $newsize = $pswindow.buffersize; $newsize.height = 10; $pswindow.windowsize = $newsize; "; //$pswindow.buffersize = $newsize;
-            startInfo.Arguments += "$host.ui.RawUI.WindowTitle = '" + strTmpServername + "';";
+            startInfo.Arguments += "$host.ui.RawUI.WindowTitle = " + QuotePowerShell(strTmpServername) + ";";
             if (strTmpUsername.Length != 0 && strTmpPassword.Length != 0)
             {
                 strTmpCredentials = "-Credential $Cred ";
             }
             //string strScriptBlock = "$env:computername; Get-DnsClient; ipconfig";
-            startInfo.Arguments += "Invoke-Command " + strTmpCredentials + " -ComputerName " + strTmpServername + " { " + strScriptBlock + " }";
-            //startInfo.Arguments += "Invoke-Command " + strTmpCredentials + "-ConfigurationName '" + strTmpVirtualAccount + "' -ComputerName " + strTmpServername + " { Install-WindowsUpdate -Verbose " + WUArguments + Global.TableSettings.Rows[0]["PSWUCommands"].ToString() + " }";
-            PreparePowerShellProcess(startInfo, strTmpUsername, strTmpPassword);
-            Process tmpProcess = Process.Start(startInfo);
-            if (tmpProcess.Id.ToString(Global.cultures).Length > 0)
+            startInfo.Arguments += "Invoke-Command " + strTmpCredentials + " -ComputerName " + QuotePowerShell(strTmpServername) + " { " + strScriptBlock + " }";
+            try
             {
-                WriteLogFile(0, "Powershell started on Server " + strTmpServername.ToUpper(Global.cultures));
+                PreparePowerShellProcess(startInfo, strTmpUsername, strTmpPassword);
+                using (Process.Start(startInfo))
+                    WriteLogFile(0, "PowerShell started for " + strTmpServername);
             }
-            else
+            catch (Exception error) when (error is System.ComponentModel.Win32Exception || error is InvalidOperationException || error is CryptographicException)
             {
-                WriteLogFile(2, "Powershell for Server " + strTmpServername.ToUpper(Global.cultures) + " could not be opened");
+                WriteLogFile(2, "PowerShell could not start: " + error.Message);
+                UpdateStatusGUI(line, "error", GridMainWindow);
             }
         }
         public static void OpenPowerShellUpdate(int line, Grid GridMainWindow)
@@ -518,12 +518,8 @@ namespace RemoteUpdate
             string strTmpPassword = Global.TableRuntime.Rows[line]["Password"].ToString();
             string strTmpCredentials = "";
             string strTmpVirtualAccount = Global.TableSettings.Rows[0]["PSVirtualAccountName"].ToString();
-            ProcessStartInfo startInfo = new ProcessStartInfo(@"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+            ProcessStartInfo startInfo = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"));
             startInfo.UseShellExecute = false;
-            startInfo.EnvironmentVariables.Add("RedirectStandardOutput", "true");
-            startInfo.EnvironmentVariables.Add("RedirectStandardError", "true");
-            startInfo.EnvironmentVariables.Add("UseShellExecute", "false");
-            startInfo.EnvironmentVariables.Add("CreateNoWindow", "false");
 
 
             if ((bool)GridMainWindow.Children.OfType<CheckBox>().Where(cb => cb.Name.Equals("CheckboxGUI_" + line.ToString(Global.cultures), StringComparison.Ordinal)).FirstOrDefault().IsChecked)
@@ -536,7 +532,7 @@ namespace RemoteUpdate
             }
             // https://devblogs.microsoft.com/scripting/how-can-i-expand-the-width-of-the-windows-powershell-console/ entfern: $newsize.width = 120; 
             startInfo.Arguments += "$pshost = get-host; $pswindow = $pshost.ui.rawui; $newsize = $pswindow.buffersize; $newsize.height = 10; $pswindow.windowsize = $newsize; $pswindow.buffersize = $newsize;";
-            startInfo.Arguments += "$host.ui.RawUI.WindowTitle = '" + strTmpServername + "';";
+            startInfo.Arguments += "$host.ui.RawUI.WindowTitle = " + QuotePowerShell(strTmpServername) + ";";
             if (strTmpUsername.Length != 0 && strTmpPassword.Length != 0)
             {
                 strTmpCredentials = "-Credential $Cred ";
@@ -562,26 +558,45 @@ namespace RemoteUpdate
                 string strTmpMailTo = Global.TableSettings.Rows[0]["MailTo"].ToString();
                 if ((strTmpSMTPServer.Length != 0) && (strTmpSMTPPort.Length != 0) && (strTmpMailFrom.Length != 0) && (strTmpMailTo.Length != 0))
                 {
-                    WUArguments += "-SendReport –PSWUSettings @{ SmtpServer = '" + strTmpSMTPServer + "'; Port = " + strTmpSMTPPort + "; From = '" + strTmpMailFrom + "'; To = '" + strTmpMailTo + "' }";
+                    WUArguments += "-SendReport -PSWUSettings @{ SmtpServer = " + QuotePowerShell(strTmpSMTPServer) +
+                        "; Port = " + QuotePowerShell(strTmpSMTPPort) + "; From = " + QuotePowerShell(strTmpMailFrom) +
+                        "; To = " + QuotePowerShell(strTmpMailTo) + " } ";
                 }
             }
-            //startInfo.Arguments += "Invoke-Command " + strTmpCredentials + "-ConfigurationName '" + strTmpVirtualAccount + "' -ComputerName " + strTmpServername + " { Install-WindowsUpdate -Verbose " + WUArguments + Global.TableSettings.Rows[0]["PSWUCommands"].ToString() + " }";
 
             string strWUArgument = "Install-WindowsUpdate -Verbose " + WUArguments + Global.TableSettings.Rows[0]["PSWUCommands"].ToString();
-            startInfo.Arguments += "Invoke-Command " + strTmpCredentials + "-ConfigurationName '" + strTmpVirtualAccount + "' -ComputerName " + strTmpServername + " { " + strWUArgument + " }";
+            startInfo.Arguments += "Invoke-Command -ErrorAction Stop " + strTmpCredentials + "-ConfigurationName " + QuotePowerShell(strTmpVirtualAccount) + " -ComputerName " + QuotePowerShell(strTmpServername) + " { " + strWUArgument + " }";
 
-            PreparePowerShellProcess(startInfo, strTmpUsername, strTmpPassword);
-            Process tmpProcess = Process.Start(startInfo);
-            if (tmpProcess.Id.ToString(Global.cultures).Length > 0)
+            try
             {
-                LockAndWriteDataTable(Global.TableRuntime, line, "PID", tmpProcess.Id.ToString(Global.cultures), 100);
-                WriteLogFile(0, "Update started on Server " + strTmpServername.ToUpper(Global.cultures) + " with the command: " + strWUArgument);
+                PreparePowerShellProcess(startInfo, strTmpUsername, strTmpPassword);
+                var process = Process.Start(startInfo);
+                string pid = process.Id.ToString(Global.cultures);
+                Global.TableRuntime.Rows[line]["PID"] = pid;
                 UpdateStatusGUI(line, "progress", GridMainWindow);
+                process.Exited += (sender, args) =>
+                {
+                    int exitCode;
+                    using (process) exitCode = process.ExitCode;
+                    GridMainWindow.Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        var row = Global.TableRuntime.Rows[line];
+                        if (row["PID"].ToString() != pid) return;
+                        row["PID"] = exitCode == 0 ? "finished" : "error";
+                        if (exitCode != 0)
+                        {
+                            WriteLogFile(2, "Update process for " + strTmpServername + " exited with code " + exitCode);
+                            UpdateStatusGUI(line, "error", GridMainWindow);
+                        }
+                    }));
+                };
+                process.EnableRaisingEvents = true;
+                WriteLogFile(0, "Update started on " + strTmpServername);
             }
-            else
+            catch (Exception error) when (error is System.ComponentModel.Win32Exception || error is InvalidOperationException || error is CryptographicException)
             {
-                LockAndWriteDataTable(Global.TableRuntime, line, "PID", "error", 100);
-                WriteLogFile(2, "Process for Server " + strTmpServername.ToUpper(Global.cultures) + " could not be opened");
+                Global.TableRuntime.Rows[line]["PID"] = "error";
+                WriteLogFile(2, "Update could not start: " + error.Message);
                 UpdateStatusGUI(line, "error", GridMainWindow);
             }
         }
@@ -711,8 +726,10 @@ return 'OK'
                     WriteLogFile(0, "Returned IP 127.0.0.1 for " + Servername.ToUpper(Global.cultures) + " (localhost)", true);
                     return "127.0.0.1";
                 }
-                WriteLogFile(0, "Returned IP " + hostEntry.AddressList.FirstOrDefault().ToString() + " for " + Servername.ToUpper(Global.cultures), true);
-                return hostEntry.AddressList.FirstOrDefault().ToString();
+                var address = hostEntry.AddressList.FirstOrDefault();
+                if (address == null) return "";
+                WriteLogFile(0, "Returned IP " + address + " for " + Servername.ToUpper(Global.cultures), true);
+                return address.ToString();
             }
             catch (Exception ee) when (ee is System.Net.Sockets.SocketException || ee is ArgumentException)
             {
@@ -819,10 +836,17 @@ return 'OK'
                     strClassification = "UNKNOWN";
                 }
                 // Write Log Entry
-                lock (LogSync)
-                using (var logWriter = File.AppendText(Global.strLogFile))
+                try
                 {
-                    logWriter.WriteLine(System.DateTime.Now.ToString("yyyy.MM.dd_HHmmss", Global.cultures) + Global.stringTab + strClassification + Global.stringTab + strArgument);
+                    lock (LogSync)
+                    using (var logWriter = File.AppendText(Global.strLogFile))
+                    {
+                        logWriter.WriteLine(DateTime.Now.ToString("yyyy.MM.dd_HHmmss", Global.cultures) + Global.stringTab + strClassification + Global.stringTab + strArgument);
+                    }
+                }
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+                {
+                    Trace.TraceWarning("RemoteUpdate log unavailable: {0}", error.Message);
                 }
             }
         }
