@@ -170,7 +170,12 @@ namespace RemoteUpdate
 
             internal bool Matches(System.Data.DataRow row)
             {
-                return Server == row["Servername"].ToString() && Address == row["IP"].ToString() &&
+                return Address == row["IP"].ToString() && MatchesIdentity(row);
+            }
+
+            internal bool MatchesIdentity(System.Data.DataRow row)
+            {
+                return Server == row["Servername"].ToString() &&
                     Username == row["Username"].ToString() && Password == row["Password"].ToString();
             }
         }
@@ -741,7 +746,7 @@ return 'OK'
         }
         public static bool IsLocalHost(IPHostEntry ipAddress)
         {
-            return Global.localHost.AddressList.Any(x => ipAddress.AddressList.Any(y => x.Equals(y)));
+            return Global.localHost.Value.AddressList.Any(x => ipAddress.AddressList.Any(y => x.Equals(y)));
         }
         public static bool ReadXMLToTable(string xmlFilename, System.Data.DataTable loadTable)
         {
@@ -876,36 +881,35 @@ return 'OK'
         public static bool CheckWinRMStatus(out string strMessage)
         {
             strMessage = "";
-            if (CheckServiceStatus("WinRM") != "Running")
-            {
-                strMessage = "WinRM Service is not running!";
-                return false;
-            }
-            string strTrustedHostsLine = "";
+            string strTrustedHostsLine;
             try
             {
-                // Start the child process.>
-                using (Process p = new Process())
+                if (CheckServiceStatus("WinRM") != "Running")
                 {
-                    // Redirect the output stream of the child process.
-                    p.StartInfo.UseShellExecute = false;
-                    p.StartInfo.RedirectStandardOutput = true;
-                    p.StartInfo.CreateNoWindow = true;
-                    p.StartInfo.WindowStyle = ProcessWindowStyle.Hidden;
-                    p.StartInfo.FileName = "cmd.exe";
-                    p.StartInfo.Arguments = "/C winrm get winrm/config/client";
-                    p.Start();
-                    // Get Output of cmd and create string array
-                    string[] strOutput = p.StandardOutput.ReadToEnd().Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                    p.WaitForExit();
-                    // Get line where 'TrustedHosts' exists and split it with = and than trim it
-                    string trustedHostsEntry = Array.Find(strOutput, str => str.Contains("TrustedHosts"));
-                    if (p.ExitCode != 0 || trustedHostsEntry == null)
-                        throw new InvalidOperationException();
-                    strTrustedHostsLine = trustedHostsEntry.Split(new[] { '=' }).Last().Trim();
+                    strMessage = "WinRM service is not running.";
+                    return false;
+                }
+                var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cscript.exe"),
+                    "//NoLogo \"" + Path.Combine(Environment.SystemDirectory, "winrm.vbs") + "\" get winrm/config/client")
+                {
+                    UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true
+                };
+                using (var process = Process.Start(start))
+                {
+                    var output = process.StandardOutput.ReadToEndAsync();
+                    if (!process.WaitForExit(5000))
+                    {
+                        if (!process.HasExited) process.Kill();
+                        strMessage = "WinRM status check timed out after 5 seconds.";
+                        return false;
+                    }
+                    string entry = output.GetAwaiter().GetResult().Split('\n')
+                        .FirstOrDefault(text => text.TrimStart().StartsWith("TrustedHosts", StringComparison.OrdinalIgnoreCase));
+                    if (process.ExitCode != 0 || entry == null) throw new InvalidOperationException();
+                    strTrustedHostsLine = entry.Split('=').Last().Trim();
                 }
                 //if (strTrustedHostsLine.Length == 0)
-                if (strTrustedHostsLine == "TrustedHosts")
+                if (strTrustedHostsLine.Length == 0 || strTrustedHostsLine == "TrustedHosts")
                 {
                     strMessage = "No hosts are in the TrustedHosts list.";
                     Tasks.WriteLogFile(0, strMessage, true);
@@ -1183,52 +1187,59 @@ return 'OK'
                 Global.bNewVersionOnline = false;
             }
         }
-        public static void UpdateRemoteUpdate()
+        internal static void ValidateUpdate(string candidate)
         {
-            try
+            var installed = typeof(Tasks).Assembly.GetName();
+            var update = System.Reflection.AssemblyName.GetAssemblyName(candidate);
+            if (!string.Equals(update.Name, installed.Name, StringComparison.Ordinal) ||
+                update.Version <= installed.Version ||
+                !(update.GetPublicKeyToken() ?? Array.Empty<byte>()).SequenceEqual(installed.GetPublicKeyToken() ?? Array.Empty<byte>()))
+                throw new InvalidDataException(Properties.Resources.ResourceManager.GetString("InvalidUpdate", Global.cultures));
+        }
+
+        internal static void StartUpdateInstaller(string candidate)
+        {
+            using (var current = Process.GetCurrentProcess())
             {
-                string strCurrentDirectory = AppDomain.CurrentDomain.BaseDirectory;
-                string downloadPath = Path.Combine(strCurrentDirectory, "RemoteUpdateLatest.exe");
-                // Download latest version from github
-                using (var client = new WebClient())
+                string destination = current.MainModule.FileName;
+                var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"))
                 {
-                    client.DownloadFile("https://github.com/aimaat/RemoteUpdate/releases/latest/download/RemoteUpdate.exe", downloadPath);
-                }
-                // Reject incomplete downloads before stopping the running application.
-                System.Reflection.AssemblyName.GetAssemblyName(downloadPath);
-                WriteLogFile(1, "Newest version downloaded", true);
-                int PID = Process.GetCurrentProcess().Id;
-                string strApplicationName = Process.GetCurrentProcess().MainModule.ModuleName;
-                // Create cmd for update mechanics (kill remoteupdate, delete exe, move downloaded exe to original place, start it and delete the script)
-                using (var swBat = new StreamWriter(Path.Combine(strCurrentDirectory, "UpdateRemoteUpdate.cmd"), false, Encoding.Default))
-                {
-                    swBat.WriteLine("@echo off");
-                    swBat.WriteLine("setlocal DisableDelayedExpansion");
-                    swBat.WriteLine("taskkill /PID " + PID + " /F");
-                    swBat.WriteLine("timeout /T 1");
-                    swBat.WriteLine("cd /d \"%~dp0\" || exit /b 1");
-                    swBat.WriteLine("copy /y \"RemoteUpdateLatest.exe\" \"" + strApplicationName + "\" || exit /b 1");
-                    swBat.WriteLine("del \"RemoteUpdateLatest.exe\"");
-                    swBat.WriteLine("start \"" + strApplicationName + "\" \"" + strApplicationName + "\"");
-                    swBat.WriteLine("DEL \"%~f0\"");
-                }
-                WriteLogFile(1, "Selfupdate script created, waiting for execution", true);
-                // start created cmd
-                using (Process p = new Process())
-                {
-                    // Redirect the output stream of the child process.
-                    p.StartInfo.UseShellExecute = false;
-                    p.StartInfo.CreateNoWindow = true;
-                    p.StartInfo.WindowStyle = ProcessWindowStyle.Hidden;
-                    p.StartInfo.FileName = "cmd.exe";
-                    p.StartInfo.WorkingDirectory = strCurrentDirectory;
-                    p.StartInfo.Arguments = "/D /C \"\"" + Path.Combine(strCurrentDirectory, "UpdateRemoteUpdate.cmd") + "\"\"";
-                    p.Start();
-                }
-            }
-            catch (Exception ee) when (ee is WebException || ee is IOException || ee is UnauthorizedAccessException || ee is BadImageFormatException || ee is System.ComponentModel.Win32Exception || ee is InvalidOperationException || ee is System.Security.SecurityException)
-            {
-                WriteLogFile(2, "An error occured while the self updating process: " + ee.Message);
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WorkingDirectory = Path.GetDirectoryName(destination)
+                };
+                // The helper waits for the application to release its executable.
+                // File.Replace creates the backup in the same operation as the replacement.
+                const string install = @"
+$ErrorActionPreference = 'Stop'
+$source = $env:REMOTEUPDATE_STAGE
+$target = $env:REMOTEUPDATE_TARGET
+$backup = $target + '.bak'
+$installed = $false
+try {
+    $parent = Get-Process -Id $env:REMOTEUPDATE_PARENT -ErrorAction SilentlyContinue
+    if ($parent -and !$parent.WaitForExit(30000)) { throw 'Application did not close in time.' }
+    [IO.File]::Replace($source, $target, $backup)
+    $installed = $true
+    $app = [Diagnostics.Process]::Start($target)
+    if ($app.WaitForExit(3000) -and $app.ExitCode -ne 0) { throw 'Updated application exited with an error.' }
+} catch {
+    $reason = $_.Exception.Message
+    if ($installed) {
+        [IO.File]::Replace($backup, $target, $source)
+        [Diagnostics.Process]::Start($target) | Out-Null
+    }
+    Add-Type -AssemblyName PresentationFramework
+    [System.Windows.MessageBox]::Show($reason, 'RemoteUpdate') | Out-Null
+} finally {
+    if ([IO.File]::Exists($source)) { [IO.File]::Delete($source) }
+}";
+                start.EnvironmentVariables["REMOTEUPDATE_STAGE"] = candidate;
+                start.EnvironmentVariables["REMOTEUPDATE_TARGET"] = destination;
+                start.EnvironmentVariables["REMOTEUPDATE_PARENT"] = current.Id.ToString(Global.cultures);
+                start.Arguments = "-NoProfile -NonInteractive -EncodedCommand " +
+                    Convert.ToBase64String(Encoding.Unicode.GetBytes(install));
+                using (Process.Start(start)) { }
             }
         }
         public static void UpdateStatusGUI(int line, string strStatus, Grid GridMainWindow)
@@ -1282,28 +1293,16 @@ return 'OK'
 
             }
         }
-        public static void StartReboot(int line)
+        public static void StartReboot(ConnectionTarget target)
         {
-            if (Global.TableRuntime.Rows[line]["IP"].ToString().Length == 0) { return; }
-            string strTmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString();
-            string strTmpUsername = Global.TableRuntime.Rows[line]["Username"].ToString();
-            string strTmpPassword = Global.TableRuntime.Rows[line]["Password"].ToString();
-            var sessionState = InitialSessionState.CreateDefault();
-            using (var psRunspace = RunspaceFactory.CreateRunspace(sessionState))
+            using (var runspace = RunspaceFactory.CreateRunspace(InitialSessionState.CreateDefault()))
             {
-                psRunspace.Open();
-                Pipeline pipeline = psRunspace.CreatePipeline();
-                ConfigureRemotePipeline(pipeline, strTmpServername, strTmpUsername, strTmpPassword,
-                    "Restart-Computer -Force");
-                try
+                runspace.Open();
+                using (var pipeline = runspace.CreatePipeline())
                 {
-                    var exResults = pipeline.Invoke();
-                    Tasks.WriteLogFile(0, "Server " + strTmpServername + " was rebooted", true);
-                }
-                catch (RuntimeException ee)
-                {
-                    Tasks.WriteLogFile(2, "Reboot error with " + strTmpServername + ": " + ee.Message, true);
-                    return;
+                    ConfigureRemotePipeline(pipeline, target.Server, target.Username, target.Password, "Restart-Computer -Force");
+                    pipeline.Invoke();
+                    WriteLogFile(0, "Restart requested for " + target.Server);
                 }
             }
         }

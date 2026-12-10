@@ -25,7 +25,9 @@ namespace RemoteUpdate
         // Verbose Logging enabled?
         public static bool bVerboseLog = false;
         // IPHostEntry for localhost to check if servername is localhost
-        public static System.Net.IPHostEntry localHost = System.Net.Dns.GetHostEntry(System.Net.Dns.GetHostName());
+        public static readonly System.Lazy<System.Net.IPHostEntry> localHost =
+            new System.Lazy<System.Net.IPHostEntry>(() => System.Net.Dns.GetHostEntry(System.Net.Dns.GetHostName()),
+                System.Threading.LazyThreadSafetyMode.PublicationOnly);
         // Variable for threaded Update Search
         public static bool bNewVersionOnline = false;
         // TableScripts

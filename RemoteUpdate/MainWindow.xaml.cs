@@ -96,7 +96,7 @@ namespace RemoteUpdate
                 // Create first DataRow in Global.TableRuntime
                 System.Data.DataRow dtrow = Global.TableRuntime.NewRow();
                 dtrow["Servername"] = LoadTable.Rows[0]["Server"].ToString();
-                dtrow["IP"] = Tasks.GetIPfromHostname(LoadTable.Rows[0]["Server"].ToString());
+                dtrow["IP"] = "";
                 dtrow["Username"] = LoadTable.Rows[0]["Username"].ToString();
                 dtrow["Password"] = Tasks.Decrypt(LoadTable.Rows[0]["Password"].ToString(), LoadTable.Rows[0]["Server"].ToString());
                 hasUnreadableCredentials |= LoadTable.Rows[0]["Password"].ToString().Length > 0 && dtrow["Password"].ToString().Length == 0;
@@ -171,7 +171,7 @@ namespace RemoteUpdate
                 if (ii < LoadTable.Rows.Count)
                 {
                     dtrow["Servername"] = LoadTable.Rows[ii]["Server"].ToString();
-                    dtrow["IP"] = Tasks.GetIPfromHostname(LoadTable.Rows[ii]["Server"].ToString());
+                    dtrow["IP"] = "";
                     dtrow["Username"] = LoadTable.Rows[ii]["Username"].ToString();
                     dtrow["Password"] = Tasks.Decrypt(LoadTable.Rows[ii]["Password"].ToString(), LoadTable.Rows[ii]["Server"].ToString());
                     hasUnreadableCredentials |= LoadTable.Rows[ii]["Password"].ToString().Length > 0 && dtrow["Password"].ToString().Length == 0;
@@ -191,7 +191,7 @@ namespace RemoteUpdate
             Global.TimerUpdateGrid.Start();
             Tasks.WriteLogFile(0, "Timer for Grid Update created", true);
             // Check WinRM Status and write Info Message into Label
-            SetWinRMStatus();
+            Loaded += MainWindow_Loaded;
             new System.Threading.Tasks.Task(Tasks.CheckLatestVersion).Start();
             // Add Items to first and last Combobox
             ComboBox_0.ItemsSource = new System.Collections.Generic.List<string> { "Update", "Pending", "Reboot", "Script" };
@@ -454,15 +454,59 @@ namespace RemoteUpdate
         /// </summary>
         /// <param name="sender"></param>
         /// <param name="e"></param>
-        private void TextboxLostFocus(object sender, RoutedEventArgs e)
+        private static readonly SemaphoreSlim DnsSlots = new SemaphoreSlim(4);
+        private readonly System.Collections.Generic.Dictionary<int, object> dnsRequests = new System.Collections.Generic.Dictionary<int, object>();
+        private readonly System.Collections.Generic.Dictionary<int, System.Threading.Tasks.Task> latestLookup =
+            new System.Collections.Generic.Dictionary<int, System.Threading.Tasks.Task>();
+
+        private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
         {
-            int line = Int32.Parse((sender as TextBox).Name.Split('_')[1], Global.cultures);
-            (sender as TextBox).Text = (sender as TextBox).Text.Trim();
-            Tasks.LockAndWriteDataTable(Global.TableRuntime, line, "IP", Tasks.GetIPfromHostname((sender as TextBox).Text), 100);
-            //Global.TableRuntime.Rows[line]["IP"] = Tasks.GetIPfromHostname((sender as TextBox).Text);
-            Tasks.LockAndWriteDataTable(Global.TableRuntime, line, "Servername", (sender as TextBox).Text, 100);
-            //Global.TableRuntime.Rows[line]["Servername"] = (sender as TextBox).Text;
+            Loaded -= MainWindow_Loaded;
+            var lookups = GridMainWindow.Children.OfType<TextBox>()
+                .Where(box => box.Name.StartsWith("TextBoxServer_", StringComparison.Ordinal))
+                .Select(box => ResolveServerAsync(box)).ToArray();
+            await System.Threading.Tasks.Task.WhenAll(lookups.Concat(new[] { RefreshWinRMStatusAsync() })).ConfigureAwait(true);
+        }
+
+        private async void TextboxLostFocus(object sender, RoutedEventArgs e)
+        {
+            var box = (TextBox)sender;
+            box.Text = box.Text.Trim();
             CreateNewLine(sender, e);
+            await ResolveServerAsync(box).ConfigureAwait(true);
+        }
+
+        private System.Threading.Tasks.Task ResolveServerAsync(TextBox box)
+        {
+            int line = int.Parse(box.Name.Split('_')[1], Global.cultures);
+            return latestLookup[line] = ResolveServerAsync(box, line);
+        }
+
+        private async System.Threading.Tasks.Task ResolveServerAsync(TextBox box, int line)
+        {
+            var row = Global.TableRuntime.Rows[line];
+            string server = box.Text;
+            var request = new object();
+            dnsRequests[line] = request;
+            if (server != row["Servername"].ToString())
+            {
+                row["IP"] = "";
+                row["Ping"] = "";
+                row["Uptime"] = "";
+            }
+            row["Servername"] = server;
+            await DnsSlots.WaitAsync().ConfigureAwait(true);
+            try
+            {
+                if (!IsLoaded || dnsRequests[line] != request || box.Text != server) return;
+                string address = await System.Threading.Tasks.Task.Run(() => Tasks.GetIPfromHostname(server)).ConfigureAwait(true);
+                if (IsLoaded && dnsRequests[line] == request && box.Text == server)
+                    row["IP"] = address;
+            }
+            finally
+            {
+                DnsSlots.Release();
+            }
         }
         /// <summary>
         /// Creates a new Line of Controls when it is the last one
@@ -549,7 +593,7 @@ namespace RemoteUpdate
         private readonly System.Collections.Generic.HashSet<int> checkingRows = new System.Collections.Generic.HashSet<int>();
         private System.Threading.Tasks.Task lastConnectionCheck = System.Threading.Tasks.Task.CompletedTask;
 
-        private async System.Threading.Tasks.Task CheckAndStartAsync(int line, bool update)
+        private async System.Threading.Tasks.Task CheckAndStartAsync(int line, string action, bool requireAddress)
         {
             if (!checkingRows.Add(line)) return;
             var button = GridMainWindow.Children.OfType<Button>().First(item => item.Name == "ButtonStart_" + line);
@@ -561,6 +605,7 @@ namespace RemoteUpdate
             button.IsEnabled = false;
             try
             {
+                bool update = action == "Update";
                 var options = update ? Tasks.CaptureUpdateOptions(line, GridMainWindow, target) : null;
                 var previous = lastConnectionCheck;
                 var completed = new System.Threading.Tasks.TaskCompletionSource<bool>(
@@ -569,7 +614,18 @@ namespace RemoteUpdate
                 try
                 {
                     await previous.ConfigureAwait(true);
+                    if (latestLookup.TryGetValue(line, out var lookup) && !lookup.IsCompleted)
+                        await lookup.ConfigureAwait(true);
+                    if (!IsLoaded || !target.MatchesIdentity(row) || serverBox.Text != target.Server) return;
+                    target = new Tasks.ConnectionTarget(row, target.Configuration);
+                    if (requireAddress && target.Address.Length == 0) return;
                     if (!IsCurrent()) return;
+                    if (action == "Reboot")
+                    {
+                        if (target.Address.Length > 0)
+                            await System.Threading.Tasks.Task.Run(() => Tasks.StartReboot(target)).ConfigureAwait(true);
+                        return;
+                    }
                     string failure = null;
                     bool ready = await System.Threading.Tasks.Task.Run(() =>
                         Tasks.CheckPSConnection(target)).ConfigureAwait(true);
@@ -644,9 +700,11 @@ namespace RemoteUpdate
                 {
                     if ((bool)GridMainWindow.Children.OfType<CheckBox>().Where(cb => cb.Name == "CheckboxEnabled_" + ii.ToString(Global.cultures)).FirstOrDefault().IsChecked)
                     {
-                        if (Global.TableRuntime.Rows[ii]["Servername"].ToString().Length != 0 && Global.TableRuntime.Rows[ii]["IP"].ToString().Length != 0)
+                        if (Global.TableRuntime.Rows[ii]["Servername"].ToString().Length != 0 &&
+                            (Global.TableRuntime.Rows[ii]["IP"].ToString().Length != 0 ||
+                             (strButtonFunction != "Script" && latestLookup.TryGetValue(ii, out var lookup) && !lookup.IsCompleted)))
                         {
-                            requests.Add(ButtonClickedAsync(ii, strButtonFunction, strScriptBlock));
+                            requests.Add(ButtonClickedAsync(ii, strButtonFunction, strScriptBlock, true));
                         }
                     }
                 }
@@ -657,7 +715,7 @@ namespace RemoteUpdate
                 await ButtonClickedAsync(Int32.Parse(strButtonLine, Global.cultures), strButtonFunction, strScriptBlock).ConfigureAwait(true);
             }
         }
-        private async System.Threading.Tasks.Task ButtonClickedAsync(int line, string btnContent, string strScript)
+        private async System.Threading.Tasks.Task ButtonClickedAsync(int line, string btnContent, string strScript, bool requireAddress = false)
         {
             string strTmpServername = Global.TableRuntime.Rows[line]["Servername"].ToString().ToUpper(Global.cultures);
             if (strTmpServername.Length == 0 || checkingRows.Contains(line))
@@ -667,13 +725,9 @@ namespace RemoteUpdate
             switch (btnContent)
             {
                 case "Update":
-                    await CheckAndStartAsync(line, true).ConfigureAwait(true);
-                    return;
                 case "Pending":
-                    await CheckAndStartAsync(line, false).ConfigureAwait(true);
-                    return;
                 case "Reboot":
-                    Tasks.StartReboot(line);
+                    await CheckAndStartAsync(line, btnContent, requireAddress).ConfigureAwait(true);
                     return;
                 case "Script":
                     Tasks.OpenPowerShellScript(line, GridMainWindow, strScript);
@@ -711,7 +765,7 @@ namespace RemoteUpdate
                 // If CheckboxGUI and Checked
             }
         }
-        private void ButtonFixIt_Click(object sender, RoutedEventArgs e)
+        private async void ButtonFixIt_Click(object sender, RoutedEventArgs e)
         {
             Fixit ShowFixit = new Fixit();
             ShowFixit.ShowDialog();
@@ -731,7 +785,7 @@ namespace RemoteUpdate
                     {
                         Tasks.SetTrustedHosts("*");
                     }
-                    SetWinRMStatus();
+                    await RefreshWinRMStatusAsync().ConfigureAwait(true);
                 }
                 else
                 {
@@ -751,27 +805,87 @@ namespace RemoteUpdate
                     if (strArguments.Length > 0)
                     {
                         Tasks.Elevate(strArguments);
-                        SetWinRMStatus();
+                        await RefreshWinRMStatusAsync().ConfigureAwait(true);
                     }
                 }
             }
         }
-        private void SetWinRMStatus()
+        private int winrmStatusRequest;
+        private async System.Threading.Tasks.Task RefreshWinRMStatusAsync()
         {
-            if (Tasks.CheckWinRMStatus(out string strMessage))
+            int request = ++winrmStatusRequest;
+            string message = null;
+            bool ready = await System.Threading.Tasks.Task.Run(() => Tasks.CheckWinRMStatus(out message)).ConfigureAwait(true);
+            if (!IsLoaded || request != winrmStatusRequest) return;
+            TextboxInfoMessage.Text = message;
+            ButtonFixIt.Visibility = ready ? Visibility.Hidden : Visibility.Visible;
+            TextboxInfoMessage.Margin = new Thickness(ready ? 24 : 60, 0, 315, 0);
+        }
+        private string stagedUpdate;
+        private Action cancelUpdateDownload;
+
+        private async void LabelUpdate_MouseLeftButtonUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            if (cancelUpdateDownload != null) return;
+            LabelUpdate.IsEnabled = false;
+            try
             {
-                this.TextboxInfoMessage.Text = strMessage;
-                ButtonFixIt.Visibility = Visibility.Hidden;
-                TextboxInfoMessage.Margin = new Thickness(24, 0, 315, 0);
+                using (var updateDownload = new System.Net.WebClient())
+                {
+                    cancelUpdateDownload = updateDownload.CancelAsync;
+                    var url = new Uri("https://github.com/aimaat/RemoteUpdate/releases/latest/download/RemoteUpdate.exe");
+                    byte[] download = await updateDownload.DownloadDataTaskAsync(url).ConfigureAwait(true);
+                    if (!IsLoaded) return;
+                    stagedUpdate = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
+                        "RemoteUpdate-" + System.IO.Path.GetRandomFileName() + ".stage");
+                    using (var stream = new System.IO.FileStream(stagedUpdate, System.IO.FileMode.CreateNew,
+                        System.IO.FileAccess.Write, System.IO.FileShare.None))
+                        stream.Write(download, 0, download.Length);
+                    Tasks.ValidateUpdate(stagedUpdate);
+                    Close();
+                }
             }
-            else
+            catch (OperationCanceledException) { }
+            catch (Exception error) when (error is System.Net.WebException || error is System.IO.IOException ||
+                error is UnauthorizedAccessException || error is BadImageFormatException || error is System.IO.InvalidDataException)
             {
-                this.TextboxInfoMessage.Text = strMessage;
+                if (IsLoaded) MessageBox.Show(this, error.Message);
+            }
+            finally
+            {
+                cancelUpdateDownload = null;
+                LabelUpdate.IsEnabled = true;
+                if (stagedUpdate != null)
+                {
+                    try { System.IO.File.Delete(stagedUpdate); }
+                    catch (Exception error) when (error is System.IO.IOException || error is UnauthorizedAccessException)
+                    { Tasks.WriteLogFile(1, "Could not remove staged update: " + error.Message); }
+                    stagedUpdate = null;
+                }
             }
         }
-        private void LabelUpdate_MouseLeftButtonUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
+
+        protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
         {
-            Tasks.UpdateRemoteUpdate();
+            if (e == null) throw new ArgumentNullException(nameof(e));
+            base.OnClosing(e);
+            if (e.Cancel) return;
+            if (stagedUpdate == null)
+            {
+                cancelUpdateDownload?.Invoke();
+                return;
+            }
+            try
+            {
+                Tasks.StartUpdateInstaller(stagedUpdate);
+                stagedUpdate = null; // The installer now owns the file.
+            }
+            catch (Exception error) when (error is System.ComponentModel.Win32Exception || error is InvalidOperationException ||
+                error is System.IO.IOException || error is UnauthorizedAccessException)
+            {
+                e.Cancel = true;
+                MessageBox.Show(this, error.Message);
+            }
         }
 
         private void ComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)

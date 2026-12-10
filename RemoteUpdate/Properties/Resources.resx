@@ -117,4 +117,5 @@
   <data name="ServerNameRequired" xml:space="preserve"><value>Server name is required.</value></data>
   <data name="InvalidReleaseUrl" xml:space="preserve"><value>Invalid release URL.</value></data>
   <data name="UnsavedChangesTitle" xml:space="preserve"><value>Unsaved changes</value></data>
+  <data name="InvalidUpdate" xml:space="preserve"><value>The download is not a newer compatible RemoteUpdate executable.</value></data>
 </root>
