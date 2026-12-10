@@ -9,8 +9,10 @@
         Background="#FFF4F6FA" Foreground="#FF263449" FontFamily="Segoe UI" FontSize="12"
         ResizeMode="CanResize" WindowStartupLocation="CenterScreen" Icon="Pictures\RemoteUpdate.png" Closing="RemoteUpdate_Closing">
     <ScrollViewer x:Name="ServerScrollViewer" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
-                  CanContentScroll="False">
+                  CanContentScroll="False" ScrollChanged="ServerScrollViewer_ScrollChanged">
     <Grid x:Name="ServerGrid" MinWidth="825" MinHeight="200" Background="#FFF8FAFC">
+        <Rectangle x:Name="HeaderBackground" Height="25" VerticalAlignment="Top" Fill="#FFF4F6FA" Panel.ZIndex="3"/>
+        <Rectangle x:Name="FooterBackground" Height="85" VerticalAlignment="Bottom" Fill="#FFF4F6FA" Panel.ZIndex="3"/>
         <Label x:Name="LabelServername" Content="Servername" HorizontalAlignment="Left" Margin="47,0,0,0" VerticalAlignment="Top" ToolTip="Servername (no IP, otherwise Powershell Remoting won't work"/>
         <Label x:Name="LabelUptime" Content="Uptime" HorizontalAlignment="Left" Margin="168,-1,0,0" VerticalAlignment="Top" ToolTip="Shows the Uptime of the Server or that the connection failed (e.g. wrong credentials)"/>
         <Label x:Name="LabelAccept" Content="AcceptAll" HorizontalAlignment="Left" Margin="229,-1,0,0" VerticalAlignment="Top" ToolTip="Check if you AutoAccept all available updates"/>
@@ -19,7 +21,7 @@
         <Label x:Name="LabelGUI" Content="GUI" HorizontalAlignment="Left" Margin="424,-1,0,0" VerticalAlignment="Top" ToolTip="Check if you want a seperate Powershell Window for the Server. Only if AcceptAll is Checked"/>
         <Label x:Name="LabelMail" Content="Mail" HorizontalAlignment="Left" Margin="482,-1,0,0" VerticalAlignment="Top" ToolTip="Check if you want a mail sent to you after the upgrade (see Settings)"/>
         <Label x:Name="LabelEnabled" Content="Enabled" HorizontalAlignment="Left" Margin="720,-1,0,0" VerticalAlignment="Top" ToolTip="Check if you want this Server to install the updates when you click 'Start All'"/>
-        <Label Content="Delete" HorizontalAlignment="Left" Margin="772,-1,0,0" VerticalAlignment="Top"/>
+        <Label x:Name="LabelDelete" Content="Delete" HorizontalAlignment="Left" Margin="772,-1,0,0" VerticalAlignment="Top"/>
 
         <TextBox x:Name="TextBoxServer_0" HorizontalAlignment="Left" Margin="20,30,0,0" Text="" TextWrapping="NoWrap" VerticalAlignment="Top" Width="120" Height="18" Background="White" LostFocus="TextboxLostFocus"/>
         <Label x:Name="LabelServer_0" Content="" HorizontalAlignment="Left" Margin="20,30,0,0" VerticalAlignment="Top" Height="18" Width="120" Visibility="Hidden"/>

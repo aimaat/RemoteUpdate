@@ -16,6 +16,8 @@ namespace RemoteUpdate
     {
         // MainWindow Grid
         internal Grid GridMainWindow;
+        private readonly TranslateTransform headerOffset = new TranslateTransform();
+        private readonly TranslateTransform footerOffset = new TranslateTransform();
         private string[] savedConfiguration;
         private bool hasUnreadableCredentials;
         public MainWindow()
@@ -39,6 +41,7 @@ namespace RemoteUpdate
             Global.TableRuntime.Columns.Add("PID");
             // Get Grid to add more Controls
             GridMainWindow = ServerGrid;
+            ConfigureFixedAreas();
             TextBoxServer_0.TextChanged += ServerTextChanged;
             // Load Schema and Data from XML RemoteUpdateSettings.xml
             if (!Tasks.ReadXMLToTable(AppDomain.CurrentDomain.BaseDirectory + "RemoteUpdateSettings.xml", Global.TableSettings))
@@ -199,6 +202,34 @@ namespace RemoteUpdate
             ComboBox_0.ItemsSource = new System.Collections.Generic.List<string> { "Update", "Pending", "Reboot", "Script" };
             ComboBox_All.ItemsSource = new System.Collections.Generic.List<string> { "Update All", "Pending All", "Reboot All", "Script All" };
             savedConfiguration = CaptureConfiguration().ToArray();
+        }
+
+        private void ConfigureFixedAreas()
+        {
+            FrameworkElement[] headers = { HeaderBackground, LabelServername, LabelUptime, LabelAccept,
+                LabelDrivers, LabelReboot, LabelGUI, LabelMail, LabelEnabled, LabelDelete };
+            foreach (var element in headers)
+            {
+                element.RenderTransform = headerOffset;
+                if (element != HeaderBackground) Panel.SetZIndex(element, 4);
+            }
+            FrameworkElement[] footer = { FooterBackground, CheckboxAccept, CheckboxDrivers, CheckboxReboot,
+                CheckboxGUI, CheckboxMail, CheckboxEnabled, ButtonStart_All, ComboBox_All, TextboxInfoMessage,
+                ButtonFixIt, ButtonAbout, ButtonSettings, ButtonSave, LabelUpdate };
+            foreach (var element in footer)
+            {
+                element.RenderTransform = footerOffset;
+                if (element != FooterBackground && element != ComboBox_All) Panel.SetZIndex(element, 5);
+            }
+            // The action selector remains behind its button but must sit above the fixed footer.
+            Panel.SetZIndex(ComboBox_All, 4);
+        }
+
+        private void ServerScrollViewer_ScrollChanged(object sender, ScrollChangedEventArgs e)
+        {
+            if (e.OriginalSource != ServerScrollViewer) return;
+            headerOffset.Y = e.VerticalOffset;
+            footerOffset.Y = e.VerticalOffset - ServerScrollViewer.ScrollableHeight;
         }
         /// <summary>
         /// Function to change all Checkboxes IsChecked Status in the same name range
