@@ -5,7 +5,7 @@
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:local="clr-namespace:RemoteUpdate"
         mc:Ignorable="d"
-        Title="RemoteUpdate Settings" Height="310" Width="300" ResizeMode="CanMinimize" Icon="Pictures\RemoteUpdate.png" Style="{StaticResource DialogWindowStyle}" WindowStartupLocation="CenterOwner">
+        Title="RemoteUpdate Settings" Height="340" Width="330" ResizeMode="CanMinimize" Icon="Pictures\RemoteUpdate.png" Style="{StaticResource DialogWindowStyle}" WindowStartupLocation="CenterOwner">
     <Grid>
         <Label x:Name="LabelSMTPSettings" Content="SMTP Server Settings" HorizontalAlignment="Left" Margin="10,0,0,0" VerticalAlignment="Top"/>
         <Label x:Name="LabelSMTPServer" Content="Server:" HorizontalAlignment="Left" Margin="10,22,0,0" VerticalAlignment="Top"/>
@@ -24,6 +24,9 @@
         <Label x:Name="LabelPSWUCommands" Content="PS WU Commands" HorizontalAlignment="Left" Margin="10,184,0,0" VerticalAlignment="Top" ToolTip="Additional PSWindowsUpdate Commands like '-MicrosoftUpdate' or '-NotTitle OneDrive'. Can be combined."/>
         <TextBox x:Name="TextboxPSWUCommands" Height="20" Margin="125,188,15,0" TextWrapping="NoWrap" Text="-MicrosoftUpdate" VerticalAlignment="Top"/>
         <CheckBox x:Name="CheckboxVerboseLog" Content="Verbose Logging" HorizontalAlignment="Left" Margin="15,212,0,0" VerticalAlignment="Top"/>
+        <CheckBox x:Name="CheckboxStrictBootorder" Content="Strict Bootorder" HorizontalAlignment="Left" Margin="15,238,0,0" VerticalAlignment="Top"/>
+        <CheckBox x:Name="CheckboxStrictInstallorder" Content="Strict Installorder" HorizontalAlignment="Left" Margin="170,238,0,0" VerticalAlignment="Top"
+                  IsEnabled="{Binding IsChecked, ElementName=CheckboxStrictBootorder}"/>
         <Button x:Name="ButtonCredentialOK" Content="OK" Margin="0,0,15,10" Click="ButtonOk" Height="20" VerticalAlignment="Bottom" IsDefault="True" HorizontalAlignment="Right" Width="119"/>
         <Button x:Name="ButtonCredentialCancel" Content="Cancel" HorizontalAlignment="Left" Margin="15,0,0,10" Width="75" Click="ButtonCancel" Height="20" VerticalAlignment="Bottom" IsCancel="True"/>
     </Grid>

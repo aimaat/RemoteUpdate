@@ -27,6 +27,8 @@ namespace RemoteUpdate
             {
                 CheckboxVerboseLog.IsChecked = bVerboseLog;
             }
+            CheckboxStrictBootorder.IsChecked = bool.TryParse(Global.TableSettings.Rows[0]["StrictBootorder"].ToString(), out bool bootorder) && bootorder;
+            CheckboxStrictInstallorder.IsChecked = bool.TryParse(Global.TableSettings.Rows[0]["StrictInstallorder"].ToString(), out bool strict) && strict;
         }
         private void ButtonOk(object sender, RoutedEventArgs e)
         {
@@ -37,6 +39,8 @@ namespace RemoteUpdate
             Global.TableSettings.Rows[0]["PSVirtualAccountName"] = TextboxVirtualAccount.Text;
             Global.TableSettings.Rows[0]["PSWUCommands"] = TextboxPSWUCommands.Text;
             Global.TableSettings.Rows[0]["VerboseLog"] = CheckboxVerboseLog.IsChecked.ToString();
+            Global.TableSettings.Rows[0]["StrictBootorder"] = (CheckboxStrictBootorder.IsChecked == true).ToString(Global.cultures);
+            Global.TableSettings.Rows[0]["StrictInstallorder"] = (CheckboxStrictInstallorder.IsChecked == true).ToString(Global.cultures);
             Global.bVerboseLog = CheckboxVerboseLog.IsChecked == true;
             this.Close();
         }

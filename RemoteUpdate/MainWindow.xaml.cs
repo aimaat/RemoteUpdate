@@ -39,6 +39,7 @@ namespace RemoteUpdate
             Global.TableRuntime.Columns.Add("Ping");
             Global.TableRuntime.Columns.Add("Uptime");
             Global.TableRuntime.Columns.Add("PID");
+            Global.TableRuntime.Columns.Add("Bootorder");
             // Get Grid to add more Controls
             GridMainWindow = ServerGrid;
             ConfigureFixedAreas();
@@ -56,6 +57,20 @@ namespace RemoteUpdate
                 Global.TableSettings.Rows.Add(Global.TableSettings.NewRow());
                 Global.TableSettings.Rows[0]["PSVirtualAccountName"] = "VirtualAccount";
             }
+            if (Global.TableSettings.Columns.Contains("VerboseBootorder"))
+            {
+                if (!Global.TableSettings.Columns.Contains("StrictBootorder"))
+                    Global.TableSettings.Columns["VerboseBootorder"].ColumnName = "StrictBootorder";
+                else
+                {
+                    foreach (System.Data.DataRow row in Global.TableSettings.Rows)
+                        if (string.IsNullOrWhiteSpace(row["StrictBootorder"].ToString()))
+                            row["StrictBootorder"] = row["VerboseBootorder"];
+                    Global.TableSettings.Columns.Remove("VerboseBootorder");
+                }
+            }
+            EnsureSettingColumn("StrictBootorder", "False");
+            EnsureSettingColumn("StrictInstallorder", "False");
             // Set Verbose Logging if it is true in Settings file
             bool bVerboseLog = bool.TryParse(Global.TableSettings.Rows[0]["VerboseLog"].ToString(), out bool bParse);
             if (bParse)
@@ -106,6 +121,7 @@ namespace RemoteUpdate
                 hasUnreadableCredentials |= LoadTable.Rows[0]["Password"].ToString().Length > 0 && dtrow["Password"].ToString().Length == 0;
                 dtrow["Ping"] = "";
                 dtrow["Uptime"] = "";
+                dtrow["Bootorder"] = ReadBootorder(LoadTable.Rows[0]);
                 Global.TableRuntime.Rows.Add(dtrow);
                 Tasks.WriteLogFile(0, "Row 1 filled with values", true);
             }
@@ -157,7 +173,7 @@ namespace RemoteUpdate
                 // Enabled Checkbox creation
                 if (ii < ServerNumber) { tmpBool = Convert.ToBoolean(LoadTable.Rows[ii]["Enabled"], Global.cultures); }
                 CreateCheckbox("CheckboxEnabled_" + ii, 740, 30 * (ii + 1), tmpBool);
-                CreateButton("ButtonDelete_" + ii, "X", 26, 779, 30 * ii + 28, DeleteRow_Click,
+                CreateButton("ButtonDelete_" + ii, "X", 26, 782, 30 * ii + 28, DeleteRow_Click,
                     string.IsNullOrWhiteSpace(tmpText) ? Visibility.Hidden : Visibility.Visible);
                 // If Servernumber is Even, create Light Grey Rectangle Background
                 if ((ii + 1) % 2 == 0)
@@ -181,6 +197,7 @@ namespace RemoteUpdate
                     hasUnreadableCredentials |= LoadTable.Rows[ii]["Password"].ToString().Length > 0 && dtrow["Password"].ToString().Length == 0;
                     dtrow["Ping"] = "";
                     dtrow["Uptime"] = "";
+                    dtrow["Bootorder"] = ReadBootorder(LoadTable.Rows[ii]);
                 }
                 Global.TableRuntime.Rows.Add(dtrow);
                 // Write Verbose Log
@@ -189,6 +206,9 @@ namespace RemoteUpdate
                 Worker.CreateBackgroundWorker(ii);
             }
             LoadTable.Dispose();
+            for (int line = 0; line < Global.TableRuntime.Rows.Count; line++)
+                CreateBootorderCombo(line);
+            ApplyBootorderLayout();
             UpdateServerGridHeight();
             // Timer Creation for Interface Updates
             Global.TimerUpdateGrid.Interval = TimeSpan.FromSeconds(5);
@@ -204,10 +224,87 @@ namespace RemoteUpdate
             savedConfiguration = CaptureConfiguration().ToArray();
         }
 
+        private static void EnsureSettingColumn(string name, string defaultValue)
+        {
+            if (!Global.TableSettings.Columns.Contains(name)) Global.TableSettings.Columns.Add(name);
+            if (Global.TableSettings.Rows.Count == 0) Global.TableSettings.Rows.Add(Global.TableSettings.NewRow());
+            if (string.IsNullOrWhiteSpace(Global.TableSettings.Rows[0][name].ToString()))
+                Global.TableSettings.Rows[0][name] = defaultValue;
+        }
+
+        private static int ReadBootorder(System.Data.DataRow row)
+        {
+            if (row.Table.Columns.Contains("Bootorder") &&
+                int.TryParse(row["Bootorder"].ToString(), out int value) && value >= 0 && value <= 99)
+                return value;
+            return 0;
+        }
+
+        private void CreateBootorderCombo(int line)
+        {
+            int value = ReadBootorder(Global.TableRuntime.Rows[line]);
+            Global.TableRuntime.Rows[line]["Bootorder"] = value.ToString(Global.cultures);
+            var combo = new ComboBox
+            {
+                Name = "Bootorder_" + line,
+                ItemsSource = Enumerable.Range(0, 100).ToArray(),
+                SelectedIndex = value,
+                Width = 42,
+                Height = 22,
+                Margin = new Thickness(611, 29 + line * 30, 0, 0),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top,
+                ToolTip = "Boot order"
+            };
+            combo.SelectionChanged += BootorderSelectionChanged;
+            GridMainWindow.Children.Add(combo);
+        }
+
+        private void BootorderSelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (movingRows) return;
+            var combo = (ComboBox)sender;
+            int line = int.Parse(combo.Name.Split('_')[1], Global.cultures);
+            if (line < Global.TableRuntime.Rows.Count && combo.SelectedIndex >= 0)
+                Global.TableRuntime.Rows[line]["Bootorder"] = combo.SelectedIndex.ToString(Global.cultures);
+        }
+
+        private readonly System.Collections.Generic.Dictionary<FrameworkElement, double> originalLeftMargins =
+            new System.Collections.Generic.Dictionary<FrameworkElement, double>();
+
+        private void ApplyBootorderLayout()
+        {
+            bool visible = bool.TryParse(Global.TableSettings.Rows[0]["StrictBootorder"].ToString(), out bool enabled) && enabled;
+            LabelBootorder.Visibility = visible ? Visibility.Visible : Visibility.Hidden;
+            foreach (var element in GridMainWindow.Children.OfType<FrameworkElement>())
+            {
+                if (element.Name.StartsWith("Bootorder_", StringComparison.Ordinal))
+                {
+                    element.Visibility = visible ? Visibility.Visible : Visibility.Hidden;
+                    continue;
+                }
+                bool shift = element.Name == "LabelEnabled" || element.Name == "LabelDelete" ||
+                    element.Name == "CheckboxEnabled" || element.Name == "ButtonSave" ||
+                    element.Name.StartsWith("CheckboxEnabled_", StringComparison.Ordinal) ||
+                    element.Name.StartsWith("ButtonDelete_", StringComparison.Ordinal) ||
+                    element.Name.StartsWith("ButtonStart_", StringComparison.Ordinal) ||
+                    element.Name.StartsWith("ButtonTime_", StringComparison.Ordinal) ||
+                    element.Name.StartsWith("ComboBox_", StringComparison.Ordinal) ||
+                    element.Name.StartsWith("gifImage_", StringComparison.Ordinal);
+                if (!shift) continue;
+                if (!originalLeftMargins.TryGetValue(element, out double left))
+                    originalLeftMargins[element] = left = element.Margin.Left;
+                Thickness margin = element.Margin;
+                margin.Left = left + (visible ? 43 : 0);
+                element.Margin = margin;
+            }
+            ServerGrid.MinWidth = visible ? 868 : 825;
+        }
+
         private void ConfigureFixedAreas()
         {
             FrameworkElement[] headers = { HeaderBackground, LabelServername, LabelUptime, LabelAccept,
-                LabelDrivers, LabelReboot, LabelGUI, LabelMail, LabelEnabled, LabelDelete };
+                LabelDrivers, LabelReboot, LabelGUI, LabelMail, LabelEnabled, LabelDelete, LabelBootorder };
             foreach (var element in headers)
             {
                 element.RenderTransform = headerOffset;
@@ -297,6 +394,7 @@ namespace RemoteUpdate
                 SaveTable.Columns.Add("Username");
                 SaveTable.Columns.Add("Password");
                 SaveTable.Columns.Add("Enabled");
+                SaveTable.Columns.Add("Bootorder");
                 var tblist = GridMainWindow.Children.OfType<TextBox>().Where(tb => tb.Name.Contains("TextBoxServer_"));
                 // Check if Credentials are there, if yes, then set bool to true
                 for (int ii = 0; ii < tblist.Count(); ii++)
@@ -351,6 +449,7 @@ namespace RemoteUpdate
                         dtrow["Password"] = "";
                     }
                     dtrow["Enabled"] = GridMainWindow.Children.OfType<CheckBox>().Where(cb => cb.Name == "CheckboxEnabled_" + ii).FirstOrDefault().IsChecked;
+                    dtrow["Bootorder"] = ReadBootorder(Global.TableRuntime.Rows[ii]).ToString(Global.cultures);
                     SaveTable.Rows.Add(dtrow);
                 }
                 if (!Tasks.WriteTableToXML(SaveTable, AppDomain.CurrentDomain.BaseDirectory + "RemoteUpdateServer.xml"))
@@ -433,6 +532,13 @@ namespace RemoteUpdate
                 Margin = new Thickness(btnmarginleft, rtmargintop, 0, 0),
                 Visibility = btnvisibility
             };
+            if (btnname.StartsWith("ButtonCredentials_", StringComparison.Ordinal) ||
+                btnname.StartsWith("ButtonStart_", StringComparison.Ordinal) ||
+                btnname.StartsWith("ButtonTime_", StringComparison.Ordinal))
+            {
+                Button1.Height = 20;
+                Button1.Padding = new Thickness(4, 0, 4, 0);
+            }
             Button1.Click += btnevent;
             GridMainWindow.Children.Add(Button1);
         }
@@ -589,7 +695,7 @@ namespace RemoteUpdate
                 CreateComboBox("ComboBox_" + list.Length, 620, 30 * ((list.Length + 1) - 1) + 29, new SelectionChangedEventHandler(ComboBox_SelectionChanged));
                 // Enabled Checkbox creation
                 CreateCheckbox("CheckboxEnabled_" + list.Length, 740, 30 * (list.Length + 1), false);
-                CreateButton("ButtonDelete_" + list.Length, "X", 26, 779, 30 * list.Length + 28, DeleteRow_Click, Visibility.Hidden);
+                CreateButton("ButtonDelete_" + list.Length, "X", 26, 782, 30 * list.Length + 28, DeleteRow_Click, Visibility.Hidden);
                 if ((list.Length + 1) % 2 == 0)
                 {
                     // Light Grey Rectangle creation
@@ -606,6 +712,8 @@ namespace RemoteUpdate
                 dtrow["Username"] = "";
                 dtrow["Password"] = "";
                 Global.TableRuntime.Rows.Add(dtrow);
+                CreateBootorderCombo(list.Length);
+                ApplyBootorderLayout();
                 Worker.CreateBackgroundWorker(list.Length);
                 UpdateServerGridHeight();
             }
@@ -652,6 +760,7 @@ namespace RemoteUpdate
                     foreach (string option in options)
                         checks["Checkbox" + option + "_" + index].IsChecked = checks["Checkbox" + option + "_" + (index + 1)].IsChecked;
                     combos["ComboBox_" + index].SelectedIndex = combos["ComboBox_" + (index + 1)].SelectedIndex;
+                    combos["Bootorder_" + index].SelectedIndex = combos["Bootorder_" + (index + 1)].SelectedIndex;
                     buttons["ButtonStart_" + index].Content = buttons["ButtonStart_" + (index + 1)].Content;
                     HideTime(index);
                 }
@@ -660,6 +769,8 @@ namespace RemoteUpdate
                     Global.TableRuntime.Rows[0].ItemArray = new object[Global.TableRuntime.Columns.Count];
                     boxes["TextBoxServer_0"].Text = "";
                     foreach (string option in options) checks["Checkbox" + option + "_0"].IsChecked = option == "GUI";
+                    combos["Bootorder_0"].SelectedIndex = 0;
+                    Global.TableRuntime.Rows[0]["Bootorder"] = "0";
                     HideTime(0);
                 }
                 else
@@ -868,6 +979,7 @@ namespace RemoteUpdate
         {
             RemoteUpdate.Settings ShowSettings = new RemoteUpdate.Settings();
             ShowSettings.ShowDialog();
+            ApplyBootorderLayout();
         }
         private void ButtonAbout_Click(object sender, RoutedEventArgs e)
         {
@@ -1051,6 +1163,7 @@ namespace RemoteUpdate
                 yield return server.Text;
                 yield return Global.TableRuntime.Rows[line]["Username"].ToString();
                 yield return Global.TableRuntime.Rows[line]["Password"].ToString();
+                yield return ReadBootorder(Global.TableRuntime.Rows[line]).ToString(Global.cultures);
                 foreach (string option in new[] { "Accept", "Drivers", "Reboot", "GUI", "Mail", "Enabled" })
                     yield return GridMainWindow.Children.OfType<CheckBox>().First(cb => cb.Name == "Checkbox" + option + "_" + line).IsChecked.ToString();
             }
