@@ -38,7 +38,7 @@ namespace RemoteUpdate
             Global.TableRuntime.Columns.Add("Uptime");
             Global.TableRuntime.Columns.Add("PID");
             // Get Grid to add more Controls
-            GridMainWindow = this.Content as Grid;
+            GridMainWindow = ServerGrid;
             // Load Schema and Data from XML RemoteUpdateSettings.xml
             if (!Tasks.ReadXMLToTable(AppDomain.CurrentDomain.BaseDirectory + "RemoteUpdateSettings.xml", Global.TableSettings))
             {
@@ -115,8 +115,6 @@ namespace RemoteUpdate
             }
             // Create BackgroundWorker (Ping and Uptime)
             Worker.CreateBackgroundWorker(0);
-            // Change Height of Main Window when more than 10 Servers are in the List
-            if (ServerNumber > 2) { Application.Current.MainWindow.Height = 170 + ServerNumber * 30; }
             // Add Controls for each Server loaded
             for (int ii = 1; ii < ServerNumber + 1; ii++)
             {
@@ -159,7 +157,7 @@ namespace RemoteUpdate
                 if ((ii + 1) % 2 == 0)
                 {
                     // Light Grey Rectangle creation
-                    CreateRectangle("BackgroundRectangle_" + ii, 30, double.NaN, 0, 24 + 30 * ii, new SolidColorBrush(Color.FromRgb(222, 217, 217)), 0);
+                    CreateRectangle("BackgroundRectangle_" + ii, 30, double.NaN, 0, 24 + 30 * ii, new SolidColorBrush(Color.FromRgb(238, 242, 247)), 0);
                     CreateGifImage("gifImage_" + ii, 710, 30 * ((ii + 1) - 1) + 29);
                 }
                 else
@@ -185,6 +183,7 @@ namespace RemoteUpdate
                 Worker.CreateBackgroundWorker(ii);
             }
             LoadTable.Dispose();
+            UpdateServerGridHeight();
             // Timer Creation for Interface Updates
             Global.TimerUpdateGrid.Interval = TimeSpan.FromSeconds(5);
             Global.TimerUpdateGrid.Tick += (sender, e) => { Worker.TimerUpdateGrid_Tick(GridMainWindow); };
@@ -548,16 +547,12 @@ namespace RemoteUpdate
                 if ((list.Length + 1) % 2 == 0)
                 {
                     // Light Grey Rectangle creation
-                    CreateRectangle("BackgroundRectangle_" + list.Length, 30, double.NaN, 0, 24 + 30 * list.Length, new SolidColorBrush(Color.FromRgb(222, 217, 217)), 0);
+                    CreateRectangle("BackgroundRectangle_" + list.Length, 30, double.NaN, 0, 24 + 30 * list.Length, new SolidColorBrush(Color.FromRgb(238, 242, 247)), 0);
                     CreateGifImage("gifImage_" + list.Length, 710, 30 * ((list.Length + 1) - 1) + 29);
                 }
                 else
                 {
                     CreateGifImage("gifImage_" + list.Length, 710, 30 * ((list.Length + 1) - 1) + 29);
-                }
-                if (list.Length >= 3)
-                {
-                    Application.Current.MainWindow.Height = 170 + list.Length * 30;
                 }
                 System.Data.DataRow dtrow = Global.TableRuntime.NewRow();
                 dtrow["Servername"] = "";
@@ -566,7 +561,13 @@ namespace RemoteUpdate
                 dtrow["Password"] = "";
                 Global.TableRuntime.Rows.Add(dtrow);
                 Worker.CreateBackgroundWorker(list.Length);
+                UpdateServerGridHeight();
             }
+        }
+
+        private void UpdateServerGridHeight()
+        {
+            ServerGrid.MinHeight = Math.Max(200, 125 + Global.TableRuntime.Rows.Count * 30);
         }
         private void GetCredentials(object sender, RoutedEventArgs e)
         {

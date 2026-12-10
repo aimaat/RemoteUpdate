@@ -5,8 +5,30 @@
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:local="clr-namespace:RemoteUpdate"
         mc:Ignorable="d"
-        Title="RemoteUpdate by aima" Height="220" Width="790" Background="#FFCDC8C8" ResizeMode="CanMinimize" Icon="Pictures\RemoteUpdate.png" Closing="RemoteUpdate_Closing">
-    <Grid>
+        Title="RemoteUpdate" Height="440" Width="820" MinHeight="240" MinWidth="420"
+        Background="#FFF4F6FA" Foreground="#FF263449" FontFamily="Segoe UI" FontSize="12"
+        ResizeMode="CanResize" WindowStartupLocation="CenterScreen" Icon="Pictures\RemoteUpdate.png" Closing="RemoteUpdate_Closing">
+    <Window.Resources>
+        <Style TargetType="Button">
+            <Setter Property="Background" Value="#FFFFFFFF"/>
+            <Setter Property="Foreground" Value="#FF263449"/>
+            <Setter Property="BorderBrush" Value="#FFCBD5E1"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="4,2"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style TargetType="TextBox">
+            <Setter Property="BorderBrush" Value="#FFCBD5E1"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="3,0"/>
+        </Style>
+        <Style TargetType="Label">
+            <Setter Property="Foreground" Value="#FF34445C"/>
+        </Style>
+    </Window.Resources>
+    <ScrollViewer x:Name="ServerScrollViewer" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                  CanContentScroll="False">
+    <Grid x:Name="ServerGrid" MinWidth="780" MinHeight="200" Background="#FFF8FAFC">
         <Label x:Name="LabelServername" Content="Servername" HorizontalAlignment="Left" Margin="47,0,0,0" VerticalAlignment="Top" ToolTip="Servername (no IP, otherwise Powershell Remoting won't work"/>
         <Label x:Name="LabelUptime" Content="Uptime" HorizontalAlignment="Left" Margin="168,-1,0,0" VerticalAlignment="Top" ToolTip="Shows the Uptime of the Server or that the connection failed (e.g. wrong credentials)"/>
         <Label x:Name="LabelAccept" Content="AcceptAll" HorizontalAlignment="Left" Margin="229,-1,0,0" VerticalAlignment="Top" ToolTip="Check if you AutoAccept all available updates"/>
@@ -49,4 +71,5 @@
 
         <!--<Rectangle HorizontalAlignment="" Height="30" Margin="0,54,0,0" Stroke="Black" VerticalAlignment="Top" Width="750" Fill="#FFDED9D9" Panel.ZIndex="-3" StrokeThickness="0"/>-->
     </Grid>
+    </ScrollViewer>
 </Window>
