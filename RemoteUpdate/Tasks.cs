@@ -21,6 +21,64 @@ namespace RemoteUpdate
     class Tasks
     {
         private static readonly object LogSync = new object();
+
+        private sealed class PbkdfAlgorithmHandle : Microsoft.Win32.SafeHandles.SafeHandleZeroOrMinusOneIsInvalid
+        {
+            private PbkdfAlgorithmHandle() : base(true) { }
+
+            protected override bool ReleaseHandle()
+            {
+                return NativeMethods.BCryptCloseAlgorithmProvider(handle, 0) == 0;
+            }
+        }
+
+        private static class NativeMethods
+        {
+            [System.Runtime.InteropServices.DllImport("bcrypt.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+            internal static extern int BCryptOpenAlgorithmProvider(out PbkdfAlgorithmHandle algorithm, string algorithmId, string implementation, uint flags);
+
+            [System.Runtime.InteropServices.DllImport("bcrypt.dll")]
+            internal static extern int BCryptDeriveKeyPBKDF2(PbkdfAlgorithmHandle algorithm,
+                [System.Runtime.InteropServices.In] byte[] password, int passwordSize,
+                [System.Runtime.InteropServices.In] byte[] salt, int saltSize, ulong iterations,
+                [System.Runtime.InteropServices.Out] byte[] derivedKey, int derivedKeySize, uint flags);
+
+            [System.Runtime.InteropServices.DllImport("bcrypt.dll")]
+            internal static extern int BCryptCloseAlgorithmProvider(IntPtr algorithm, uint flags);
+        }
+
+        private static byte[] DerivePasswordKeys(string password, byte[] salt)
+        {
+            byte[] passwordBytes = Encoding.UTF8.GetBytes(password);
+            try
+            {
+                try
+                {
+                    int status = NativeMethods.BCryptOpenAlgorithmProvider(out PbkdfAlgorithmHandle algorithm, "SHA512", null, 8);
+                    using (algorithm)
+                    {
+                        if (status != 0) throw new CryptographicException(status);
+                        byte[] derived = new byte[64];
+                        status = NativeMethods.BCryptDeriveKeyPBKDF2(algorithm, passwordBytes, passwordBytes.Length,
+                            salt, salt.Length, 220000, derived, derived.Length, 0);
+                        if (status == 0) return derived;
+                        Array.Clear(derived, 0, derived.Length);
+                        throw new CryptographicException(status);
+                    }
+                }
+                catch (DllNotFoundException)
+                {
+                    using (var derivation = new Rfc2898DeriveBytes(password, salt, 220000, HashAlgorithmName.SHA512))
+                        return derivation.GetBytes(64);
+                }
+                catch (EntryPointNotFoundException)
+                {
+                    using (var derivation = new Rfc2898DeriveBytes(password, salt, 220000, HashAlgorithmName.SHA512))
+                        return derivation.GetBytes(64);
+                }
+            }
+            finally { Array.Clear(passwordBytes, 0, passwordBytes.Length); }
+        }
         private static void PreparePowerShellProcess(ProcessStartInfo startInfo, string username, string password)
         {
             // Keep credentials out of the process command line; DPAPI binds the payload to this user.
@@ -80,50 +138,117 @@ namespace RemoteUpdate
 
         public static string Encrypt(string clearText, string strServername, string EncryptionKey)
         {
+            byte[] keyMaterial = null;
+            byte[] clearBytes = null;
             try
             {
-                string strSalt = strServername;
-                if (string.IsNullOrEmpty(strSalt)) throw new ArgumentException(Properties.Resources.ResourceManager.GetString("ServerNameRequired", Global.cultures));
-                if (clearText.Length == 0) { return clearText; }
-                //EncryptionKey = System.Net.Dns.GetHostEntry("localhost").HostName + "RemoteUpdateByAIMA" + System.Security.Principal.WindowsIdentity.GetCurrent().Owner.ToString();
-                byte[] clearBytes = Encoding.Unicode.GetBytes(clearText);
-                using (Aes encryptor = Aes.Create())
+                if (string.IsNullOrEmpty(clearText)) return "";
+                if (string.IsNullOrEmpty(strServername) || string.IsNullOrEmpty(EncryptionKey)) throw new CryptographicException();
+                byte[] salt = new byte[16];
+                byte[] iv = new byte[16];
+                using (var random = RandomNumberGenerator.Create())
                 {
-                    while (strSalt.Length < 16)
-                    {
-                        strSalt += strSalt;
-                    }
-                    byte[] salt = Encoding.ASCII.GetBytes(strSalt);
-                    Rfc2898DeriveBytes pdb = new Rfc2898DeriveBytes(EncryptionKey, salt, 1000, HashAlgorithmName.SHA512);
-                    encryptor.Key = pdb.GetBytes(32);
-                    encryptor.IV = pdb.GetBytes(16);
-                    using (MemoryStream ms = new MemoryStream())
-                    {
-                        using (CryptoStream cs = new CryptoStream(ms, encryptor.CreateEncryptor(), CryptoStreamMode.Write))
-                        {
-                            cs.Write(clearBytes, 0, clearBytes.Length);
-                        }
-                        clearText = Convert.ToBase64String(ms.ToArray());
-                    }
-                    pdb.Dispose();
+                    random.GetBytes(salt);
+                    random.GetBytes(iv);
                 }
-                return clearText;
+                keyMaterial = DerivePasswordKeys(EncryptionKey, salt);
+                clearBytes = new UnicodeEncoding(false, false, true).GetBytes(clearText);
+                byte[] encryptionKey = new byte[32];
+                byte[] macKey = new byte[32];
+                Buffer.BlockCopy(keyMaterial, 0, encryptionKey, 0, 32);
+                Buffer.BlockCopy(keyMaterial, 32, macKey, 0, 32);
+                try
+                {
+                    byte[] cipher;
+                    using (var aes = Aes.Create())
+                    {
+                        aes.Key = encryptionKey;
+                        aes.IV = iv;
+                        using (var transform = aes.CreateEncryptor()) cipher = transform.TransformFinalBlock(clearBytes, 0, clearBytes.Length);
+                    }
+                    byte[] payload = new byte[1 + salt.Length + iv.Length + cipher.Length];
+                    payload[0] = 1;
+                    Buffer.BlockCopy(salt, 0, payload, 1, salt.Length);
+                    Buffer.BlockCopy(iv, 0, payload, 17, iv.Length);
+                    Buffer.BlockCopy(cipher, 0, payload, 33, cipher.Length);
+                    byte[] tag = ComputePasswordTag(macKey, payload, strServername);
+                    byte[] result = new byte[payload.Length + tag.Length];
+                    Buffer.BlockCopy(payload, 0, result, 0, payload.Length);
+                    Buffer.BlockCopy(tag, 0, result, payload.Length, tag.Length);
+                    return "RU2:" + Convert.ToBase64String(result);
+                }
+                finally { Array.Clear(encryptionKey, 0, encryptionKey.Length); Array.Clear(macKey, 0, macKey.Length); }
             }
-            catch (Exception ee) when (ee is CryptographicException || ee is ArgumentException)
+            catch (Exception ee) when (ee is CryptographicException || ee is ArgumentException || ee is InvalidOperationException)
             {
-                WriteLogFile(2, "Encrypt error for server " + strServername.ToUpper(Global.cultures) + ": " + ee.Message);
+                WriteLogFile(2, "Could not encrypt server credentials: " + ee.Message);
                 return "";
             }
+            finally
+            {
+                if (keyMaterial != null) Array.Clear(keyMaterial, 0, keyMaterial.Length);
+                if (clearBytes != null) Array.Clear(clearBytes, 0, clearBytes.Length);
+            }
         }
-        public static string Decrypt(string cipherText, string strServername)
+
+        private static byte[] ComputePasswordTag(byte[] macKey, byte[] payload, string serverName)
+        {
+            byte[] serverBytes = Encoding.UTF8.GetBytes(serverName);
+            using (var buffer = new MemoryStream())
+            using (var writer = new BinaryWriter(buffer, Encoding.UTF8))
+            {
+                writer.Write(payload);
+                writer.Write(serverBytes.Length);
+                writer.Write(serverBytes);
+                writer.Flush();
+                using (var mac = new HMACSHA256(macKey)) return mac.ComputeHash(buffer.ToArray());
+            }
+        }
+
+        public static string Decrypt(string cipherText, string strServername, string EncryptionKey)
         {
             if (string.IsNullOrEmpty(cipherText)) return "";
+            byte[] keyMaterial = null;
+            byte[] clearBytes = null;
             try
             {
-                string EncryptionKey = Global.strDecryptionPassword;
+                if (string.IsNullOrEmpty(strServername) || string.IsNullOrEmpty(EncryptionKey)) throw new CryptographicException();
+                if (cipherText.StartsWith("RU2:", StringComparison.Ordinal))
+                {
+                    byte[] encoded = Convert.FromBase64String(cipherText.Substring(4));
+                    if (encoded.Length < 81 || encoded[0] != 1 || (encoded.Length - 65) % 16 != 0)
+                        throw new CryptographicException();
+                    int payloadLength = encoded.Length - 32;
+                    byte[] salt = new byte[16];
+                    byte[] iv = new byte[16];
+                    byte[] payload = new byte[payloadLength];
+                    Buffer.BlockCopy(encoded, 1, salt, 0, 16);
+                    Buffer.BlockCopy(encoded, 17, iv, 0, 16);
+                    Buffer.BlockCopy(encoded, 0, payload, 0, payloadLength);
+                    keyMaterial = DerivePasswordKeys(EncryptionKey, salt);
+                    byte[] encryptionKey = new byte[32];
+                    byte[] macKey = new byte[32];
+                    Buffer.BlockCopy(keyMaterial, 0, encryptionKey, 0, 32);
+                    Buffer.BlockCopy(keyMaterial, 32, macKey, 0, 32);
+                    try
+                    {
+                        byte[] tag = ComputePasswordTag(macKey, payload, strServername);
+                        int difference = 0;
+                        for (int index = 0; index < tag.Length; index++) difference |= tag[index] ^ encoded[payloadLength + index];
+                        if (difference != 0) throw new CryptographicException();
+                        using (var aes = Aes.Create())
+                        {
+                            aes.Key = encryptionKey;
+                            aes.IV = iv;
+                            using (var transform = aes.CreateDecryptor())
+                                clearBytes = transform.TransformFinalBlock(encoded, 33, payloadLength - 33);
+                        }
+                        return new UnicodeEncoding(false, false, true).GetString(clearBytes);
+                    }
+                    finally { Array.Clear(encryptionKey, 0, encryptionKey.Length); Array.Clear(macKey, 0, macKey.Length); }
+                }
+                if (System.Text.RegularExpressions.Regex.IsMatch(cipherText, @"^RU[0-9]+:")) throw new CryptographicException();
                 string strSalt = strServername;
-                if (string.IsNullOrEmpty(strSalt)) throw new ArgumentException(Properties.Resources.ResourceManager.GetString("ServerNameRequired", Global.cultures));
-                //EncryptionKey = System.Net.Dns.GetHostEntry("localhost").HostName + "RemoteUpdateByAIMA" + System.Security.Principal.WindowsIdentity.GetCurrent().Owner.ToString();
                 cipherText = cipherText.Replace(" ", "+");
                 byte[] cipherBytes = Convert.FromBase64String(cipherText);
                 using (Aes encryptor = Aes.Create())
@@ -133,27 +258,45 @@ namespace RemoteUpdate
                         strSalt += strSalt;
                     }
                     byte[] salt = Encoding.ASCII.GetBytes(strSalt);
-                    Rfc2898DeriveBytes pdb = new Rfc2898DeriveBytes(EncryptionKey, salt, 1000, HashAlgorithmName.SHA512);
-                    encryptor.Key = pdb.GetBytes(32);
-                    encryptor.IV = pdb.GetBytes(16);
-                    using (MemoryStream ms = new MemoryStream())
+                    byte[] legacyKey = null;
+                    byte[] legacyIv = null;
+                    try
                     {
-                        using (CryptoStream cs = new CryptoStream(ms, encryptor.CreateDecryptor(), CryptoStreamMode.Write))
+                        using (var pdb = new Rfc2898DeriveBytes(EncryptionKey, salt, 1000, HashAlgorithmName.SHA512))
                         {
-                            cs.Write(cipherBytes, 0, cipherBytes.Length);
+                            legacyKey = pdb.GetBytes(32);
+                            legacyIv = pdb.GetBytes(16);
                         }
-                        cipherText = Encoding.Unicode.GetString(ms.ToArray());
+                        encryptor.Key = legacyKey;
+                        encryptor.IV = legacyIv;
+                        using (MemoryStream ms = new MemoryStream())
+                        {
+                            using (CryptoStream cs = new CryptoStream(ms, encryptor.CreateDecryptor(), CryptoStreamMode.Write))
+                            {
+                                cs.Write(cipherBytes, 0, cipherBytes.Length);
+                            }
+                            clearBytes = ms.ToArray();
+                            cipherText = Encoding.Unicode.GetString(clearBytes);
+                        }
                     }
-                    pdb.Dispose();
+                    finally
+                    {
+                        if (legacyKey != null) Array.Clear(legacyKey, 0, legacyKey.Length);
+                        if (legacyIv != null) Array.Clear(legacyIv, 0, legacyIv.Length);
+                    }
                 }
                 return cipherText;
             }
             catch (Exception ee) when (ee is CryptographicException || ee is ArgumentException || ee is FormatException)
             {
-                WriteLogFile(2, "Decrypt error for server " + strServername.ToUpper(Global.cultures) + ": " + ee.Message);
+                WriteLogFile(2, "Could not decrypt server credentials: " + ee.Message);
                 return "";
             }
-
+            finally
+            {
+                if (keyMaterial != null) Array.Clear(keyMaterial, 0, keyMaterial.Length);
+                if (clearBytes != null) Array.Clear(clearBytes, 0, clearBytes.Length);
+            }
         }
         internal sealed class ConnectionTarget
         {
@@ -662,7 +805,23 @@ namespace RemoteUpdate
                         error is System.ComponentModel.Win32Exception)
                     {
                         WriteLogFile(2, "Could not read the update result for " + strTmpServername + ": " + error.Message);
-                        completion.TrySetResult(false);
+                        try
+                        {
+                            if (!GridMainWindow.Dispatcher.HasShutdownStarted)
+                                GridMainWindow.Dispatcher.BeginInvoke(new Action(() =>
+                                {
+                                    if (line >= Global.TableRuntime.Rows.Count) return;
+                                    var row = Global.TableRuntime.Rows[line];
+                                    if (row["PID"].ToString() != pid) return;
+                                    row["PID"] = "error";
+                                    UpdateStatusGUI(line, "error", GridMainWindow);
+                                }));
+                        }
+                        catch (InvalidOperationException dispatchError)
+                        {
+                            WriteLogFile(2, "Could not update the status for " + strTmpServername + ": " + dispatchError.Message);
+                        }
+                        finally { completion.TrySetResult(false); }
                     }
                 };
                 process.EnableRaisingEvents = true;
@@ -672,8 +831,8 @@ namespace RemoteUpdate
             {
                 Global.TableRuntime.Rows[line]["PID"] = "error";
                 WriteLogFile(2, "Update could not start: " + error.Message);
-                UpdateStatusGUI(line, "error", GridMainWindow);
-                completion.TrySetResult(false);
+                try { UpdateStatusGUI(line, "error", GridMainWindow); }
+                finally { completion.TrySetResult(false); }
             }
             return completion.Task;
         }
@@ -802,12 +961,17 @@ return 'OK'
                 try
                 {
                     var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
-                    using (var reader = XmlReader.Create(xmlFilename, settings)) loadTable.ReadXmlSchema(reader);
-                    using (var reader = XmlReader.Create(xmlFilename, settings)) loadTable.ReadXml(reader);
+                    using (var candidate = loadTable.Copy())
+                    {
+                        using (var reader = XmlReader.Create(xmlFilename, settings)) candidate.ReadXmlSchema(reader);
+                        using (var reader = XmlReader.Create(xmlFilename, settings)) candidate.ReadXml(reader);
+                        loadTable.Merge(candidate, false, System.Data.MissingSchemaAction.Add);
+                    }
                     WriteLogFile(0, xmlFilename + " successfully loaded");
                     return true;
                 }
-                catch (XmlException ee)
+                catch (Exception ee) when (ee is XmlException || ee is IOException || ee is UnauthorizedAccessException ||
+                    ee is System.Data.DataException || ee is ArgumentException || ee is InvalidOperationException)
                 {
                     WriteLogFile(2, xmlFilename + " not imported:" + ee.Message.ToString(Global.cultures));
                     return false;

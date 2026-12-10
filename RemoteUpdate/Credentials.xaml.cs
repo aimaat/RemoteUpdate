@@ -41,16 +41,8 @@ namespace RemoteUpdate
         }
         private void ButtonOk(object sender, RoutedEventArgs e)
         {
-            if (TextboxUsername.Text != "Username")
-            {
-                Tasks.LockAndWriteDataTable(Global.TableRuntime, iLabelID, "Username", TextboxUsername.Text, 100);
-                //Global.TableRuntime.Rows[iLabelID]["Username"] = TextboxUsername.Text;
-            }
-            if (PasswordBoxPassword.Password != "ABC")
-            {
-                Tasks.LockAndWriteDataTable(Global.TableRuntime, iLabelID, "Password", PasswordBoxPassword.Password, 100);
-                //Global.TableRuntime.Rows[iLabelID]["Password"] = PasswordBoxPassword.Password;
-            }
+            Global.TableRuntime.Rows[iLabelID]["Username"] = TextboxUsername.Text;
+            Global.TableRuntime.Rows[iLabelID]["Password"] = PasswordBoxPassword.Password;
             this.Close();
         }
     }

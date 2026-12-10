@@ -65,6 +65,14 @@ namespace RemoteUpdate
                     from == TextboxMailFrom.Text && to == TextboxMailTo.Text)
                     ButtonSendMail.Background = new SolidColorBrush(sent ? Color.FromRgb(121, 255, 164) : Color.FromRgb(240, 139, 139));
             }
+            catch (System.Exception error) when (error is System.ArgumentException || error is System.InvalidOperationException ||
+                error is System.Net.Mail.SmtpException)
+            {
+                Tasks.WriteLogFile(2, "Test mail failed: " + error.Message);
+                if (IsLoaded && server == TextboxSMTPServer.Text && port == TextboxSMTPPort.Text &&
+                    from == TextboxMailFrom.Text && to == TextboxMailTo.Text)
+                    ButtonSendMail.Background = new SolidColorBrush(Color.FromRgb(240, 139, 139));
+            }
             finally
             {
                 ButtonSendMail.IsEnabled = true;

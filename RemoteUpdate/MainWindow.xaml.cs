@@ -20,6 +20,9 @@ namespace RemoteUpdate
         private readonly TranslateTransform footerOffset = new TranslateTransform();
         private string[] savedConfiguration;
         private bool hasUnreadableCredentials;
+        private bool hasLegacyCredentials;
+        private bool serverListLoadFailed;
+        private bool settingsLoadFailed;
         public MainWindow()
         {
             InitializeComponent();
@@ -45,8 +48,14 @@ namespace RemoteUpdate
             ConfigureFixedAreas();
             TextBoxServer_0.TextChanged += ServerTextChanged;
             // Load Schema and Data from XML RemoteUpdateSettings.xml
-            if (!Tasks.ReadXMLToTable(AppDomain.CurrentDomain.BaseDirectory + "RemoteUpdateSettings.xml", Global.TableSettings))
+            string defaultSettingsPath = AppDomain.CurrentDomain.BaseDirectory + "RemoteUpdateSettings.xml";
+            bool settingsRead = Tasks.ReadXMLToTable(defaultSettingsPath, Global.TableSettings);
+            if (settingsRead && !new[] { "SMTPServer", "SMTPPort", "MailFrom", "MailTo", "PSVirtualAccountName", "PSWUCommands", "VerboseLog" }
+                .Any(column => Global.TableSettings.Columns.Contains(column))) settingsRead = false;
+            if (!settingsRead)
             {
+                settingsLoadFailed = System.IO.File.Exists(defaultSettingsPath);
+                Global.TableSettings.Reset();
                 Global.TableSettings.Columns.Add("SMTPServer");
                 Global.TableSettings.Columns.Add("SMTPPort");
                 Global.TableSettings.Columns.Add("MailFrom");
@@ -56,7 +65,16 @@ namespace RemoteUpdate
                 Global.TableSettings.Columns.Add("VerboseLog");
                 Global.TableSettings.Rows.Add(Global.TableSettings.NewRow());
                 Global.TableSettings.Rows[0]["PSVirtualAccountName"] = "VirtualAccount";
+                if (settingsLoadFailed)
+                {
+                    ButtonSave.IsEnabled = false;
+                    MessageBox.Show(this, "The settings file could not be loaded. Saving is disabled to protect the existing file.");
+                }
             }
+            foreach (string column in new[] { "SMTPServer", "SMTPPort", "MailFrom", "MailTo", "PSWUCommands", "VerboseLog" })
+                EnsureSettingColumn(column, "");
+            if (!Global.TableSettings.Columns.Contains("PSVirtualAccountName"))
+                EnsureSettingColumn("PSVirtualAccountName", "VirtualAccount");
             if (Global.TableSettings.Columns.Contains("VerboseBootorder"))
             {
                 if (!Global.TableSettings.Columns.Contains("StrictBootorder"))
@@ -81,8 +99,21 @@ namespace RemoteUpdate
             System.Data.DataTable LoadTable = new System.Data.DataTable();
             // Initialize Servernumber
             int ServerNumber;
+            string decryptionPassword = null;
             // Load Schema and Data from XML RemoteUpdateServer.xml
-            bool bReadXML = Tasks.ReadXMLToTable(AppDomain.CurrentDomain.BaseDirectory + "RemoteUpdateServer.xml", LoadTable);
+            string defaultServerPath = AppDomain.CurrentDomain.BaseDirectory + "RemoteUpdateServer.xml";
+            bool bReadXML = Tasks.ReadXMLToTable(defaultServerPath, LoadTable);
+            string[] serverColumns = { "Server", "Username", "Password", "Accept", "Drivers", "Reboot", "GUI", "Mail", "Enabled" };
+            string[] booleanColumns = { "Accept", "Drivers", "Reboot", "GUI", "Mail", "Enabled" };
+            if (bReadXML && (serverColumns.Any(column => !LoadTable.Columns.Contains(column)) ||
+                LoadTable.Rows.Cast<System.Data.DataRow>().Any(row => booleanColumns.Any(column => !bool.TryParse(row[column].ToString(), out bool value)))))
+                bReadXML = false;
+            if (!bReadXML && System.IO.File.Exists(defaultServerPath))
+            {
+                serverListLoadFailed = true;
+                ButtonSave.IsEnabled = false;
+                MessageBox.Show(this, "The default server list could not be loaded. Saving it is disabled to protect the existing file.");
+            }
             // Only if Load of XML was successfull and RowCount is at least 1
             if (bReadXML == true && LoadTable.Rows.Count > 0)
             {
@@ -94,30 +125,34 @@ namespace RemoteUpdate
                     if (LoadTable.Rows[ii]["Password"].ToString().Length > 0)
                     {
                         bPassword = true;
-                        break;
+                        if (!LoadTable.Rows[ii]["Password"].ToString().StartsWith("RU2:", StringComparison.Ordinal))
+                            hasLegacyCredentials = true;
                     }
                 }
-                if (bPassword)
-                {
-                    GetPassword(false, out Global.strDecryptionPassword);
-                }
+                if (bPassword && GetPassword(false, out string enteredPassword) && enteredPassword.Length != 0)
+                    decryptionPassword = enteredPassword;
 
                 // Set Servernumber according to Rows from XML
                 ServerNumber = LoadTable.Rows.Count;
                 // Set Values for first Row
-                this.TextBoxServer_0.Text = LoadTable.Rows[0]["Server"].ToString();
-                this.CheckboxAccept_0.IsChecked = Convert.ToBoolean(LoadTable.Rows[0]["Accept"], Global.cultures);
-                this.CheckboxDrivers_0.IsChecked = Convert.ToBoolean(LoadTable.Rows[0]["Drivers"], Global.cultures);
-                this.CheckboxReboot_0.IsChecked = Convert.ToBoolean(LoadTable.Rows[0]["Reboot"], Global.cultures);
-                this.CheckboxGUI_0.IsChecked = Convert.ToBoolean(LoadTable.Rows[0]["GUI"], Global.cultures);
-                this.CheckboxMail_0.IsChecked = Convert.ToBoolean(LoadTable.Rows[0]["Mail"], Global.cultures);
-                this.CheckboxEnabled_0.IsChecked = Convert.ToBoolean(LoadTable.Rows[0]["Enabled"], Global.cultures);
+                movingRows = true;
+                try
+                {
+                    this.TextBoxServer_0.Text = LoadTable.Rows[0]["Server"].ToString();
+                    this.CheckboxAccept_0.IsChecked = Convert.ToBoolean(LoadTable.Rows[0]["Accept"], Global.cultures);
+                    this.CheckboxDrivers_0.IsChecked = Convert.ToBoolean(LoadTable.Rows[0]["Drivers"], Global.cultures);
+                    this.CheckboxReboot_0.IsChecked = Convert.ToBoolean(LoadTable.Rows[0]["Reboot"], Global.cultures);
+                    this.CheckboxGUI_0.IsChecked = Convert.ToBoolean(LoadTable.Rows[0]["GUI"], Global.cultures);
+                    this.CheckboxMail_0.IsChecked = Convert.ToBoolean(LoadTable.Rows[0]["Mail"], Global.cultures);
+                    this.CheckboxEnabled_0.IsChecked = Convert.ToBoolean(LoadTable.Rows[0]["Enabled"], Global.cultures);
+                }
+                finally { movingRows = false; }
                 // Create first DataRow in Global.TableRuntime
                 System.Data.DataRow dtrow = Global.TableRuntime.NewRow();
                 dtrow["Servername"] = LoadTable.Rows[0]["Server"].ToString();
                 dtrow["IP"] = "";
                 dtrow["Username"] = LoadTable.Rows[0]["Username"].ToString();
-                dtrow["Password"] = Tasks.Decrypt(LoadTable.Rows[0]["Password"].ToString(), LoadTable.Rows[0]["Server"].ToString());
+                dtrow["Password"] = decryptionPassword == null ? "" : Tasks.Decrypt(LoadTable.Rows[0]["Password"].ToString(), LoadTable.Rows[0]["Server"].ToString(), decryptionPassword);
                 hasUnreadableCredentials |= LoadTable.Rows[0]["Password"].ToString().Length > 0 && dtrow["Password"].ToString().Length == 0;
                 dtrow["Ping"] = "";
                 dtrow["Uptime"] = "";
@@ -193,7 +228,7 @@ namespace RemoteUpdate
                     dtrow["Servername"] = LoadTable.Rows[ii]["Server"].ToString();
                     dtrow["IP"] = "";
                     dtrow["Username"] = LoadTable.Rows[ii]["Username"].ToString();
-                    dtrow["Password"] = Tasks.Decrypt(LoadTable.Rows[ii]["Password"].ToString(), LoadTable.Rows[ii]["Server"].ToString());
+                    dtrow["Password"] = decryptionPassword == null ? "" : Tasks.Decrypt(LoadTable.Rows[ii]["Password"].ToString(), LoadTable.Rows[ii]["Server"].ToString(), decryptionPassword);
                     hasUnreadableCredentials |= LoadTable.Rows[ii]["Password"].ToString().Length > 0 && dtrow["Password"].ToString().Length == 0;
                     dtrow["Ping"] = "";
                     dtrow["Uptime"] = "";
@@ -206,6 +241,9 @@ namespace RemoteUpdate
                 Worker.CreateBackgroundWorker(ii);
             }
             LoadTable.Dispose();
+            if (hasUnreadableCredentials)
+                MessageBox.Show(this, "Some saved credentials could not be decrypted. Check the password and keep the original file until the credentials are restored.",
+                    Title, MessageBoxButton.OK, MessageBoxImage.Warning);
             for (int line = 0; line < Global.TableRuntime.Rows.Count; line++)
                 CreateBootorderCombo(line);
             ApplyBootorderLayout();
@@ -375,8 +413,19 @@ namespace RemoteUpdate
 
         private bool TrySaveSettings()
         {
+            if (settingsLoadFailed)
+            {
+                MessageBox.Show(this, "The settings file was not loaded. Restore or repair it before saving.");
+                return false;
+            }
+            if (serverListLoadFailed)
+            {
+                MessageBox.Show(this, "The default server list was not loaded. Import a valid server list before saving.");
+                return false;
+            }
             if (!TrySaveServerList(AppDomain.CurrentDomain.BaseDirectory + "RemoteUpdateServer.xml")) return false;
             hasUnreadableCredentials = false;
+            hasLegacyCredentials = false;
             if (!Tasks.WriteTableToXML(Global.TableSettings, AppDomain.CurrentDomain.BaseDirectory + "RemoteUpdateSettings.xml"))
             {
                 MessageBox.Show("Server list saved, but application settings could not be saved.");
@@ -388,6 +437,10 @@ namespace RemoteUpdate
 
         private bool TrySaveServerList(string path)
         {
+            if (hasLegacyCredentials && MessageBox.Show(this,
+                "These credentials were loaded from an older format that cannot verify the decryption password. Verify the credentials and keep a backup of the original file before saving. Continue?",
+                Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+                return false;
             if (hasUnreadableCredentials && MessageBox.Show(
                 "Some saved passwords could not be decrypted. Saving will replace them with the passwords currently shown. Continue?",
                 Properties.Resources.ResourceManager.GetString("UnsavedChangesTitle", Global.cultures),
@@ -515,6 +568,7 @@ namespace RemoteUpdate
             var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "XML files (*.xml)|*.xml", CheckFileExists = true };
             if (dialog.ShowDialog(this) != true) return;
             var imported = new System.Collections.Generic.List<ImportedServer>();
+            bool importedLegacyCredentials = false;
             string[] options = { "Accept", "Drivers", "Reboot", "GUI", "Mail", "Enabled" };
             using (var table = new System.Data.DataTable())
             {
@@ -526,27 +580,23 @@ namespace RemoteUpdate
                     bool encrypted = table.Rows.Cast<System.Data.DataRow>().Any(row => row["Password"].ToString().Length != 0);
                     string password = "";
                     if (encrypted && (!GetPassword(false, out password) || password.Length == 0)) return;
-                    string previousPassword = Global.strDecryptionPassword;
-                    try
+                    foreach (System.Data.DataRow row in table.Rows)
                     {
-                        Global.strDecryptionPassword = password;
-                        foreach (System.Data.DataRow row in table.Rows)
-                        {
-                            string name = row["Server"].ToString();
-                            if (string.IsNullOrWhiteSpace(name)) throw new System.IO.InvalidDataException();
-                            bool[] values = new bool[options.Length];
-                            for (int index = 0; index < options.Length; index++)
-                                if (!bool.TryParse(row[options[index]].ToString(), out values[index]))
-                                    throw new System.IO.InvalidDataException();
-                            string cipher = row["Password"].ToString();
-                            string decrypted = Tasks.Decrypt(cipher, name);
-                            if (cipher.Length != 0 && decrypted.Length == 0)
-                                throw new System.Security.Cryptography.CryptographicException();
-                            imported.Add(new ImportedServer { Name = name, Username = row["Username"].ToString(),
-                                Password = decrypted, Bootorder = ReadBootorder(row), Options = values });
-                        }
+                        string name = row["Server"].ToString();
+                        if (string.IsNullOrWhiteSpace(name)) throw new System.IO.InvalidDataException();
+                        bool[] values = new bool[options.Length];
+                        for (int index = 0; index < options.Length; index++)
+                            if (!bool.TryParse(row[options[index]].ToString(), out values[index]))
+                                throw new System.IO.InvalidDataException();
+                        string cipher = row["Password"].ToString();
+                        if (cipher.Length != 0 && !cipher.StartsWith("RU2:", StringComparison.Ordinal))
+                            importedLegacyCredentials = true;
+                        string decrypted = Tasks.Decrypt(cipher, name, password);
+                        if (cipher.Length != 0 && decrypted.Length == 0)
+                            throw new System.Security.Cryptography.CryptographicException();
+                        imported.Add(new ImportedServer { Name = name, Username = row["Username"].ToString(),
+                            Password = decrypted, Bootorder = ReadBootorder(row), Options = values });
                     }
-                    finally { Global.strDecryptionPassword = previousPassword; }
                 }
                 catch (Exception error) when (error is System.IO.IOException || error is UnauthorizedAccessException ||
                     error is System.Data.DataException || error is System.Xml.XmlException || error is ArgumentException ||
@@ -560,6 +610,7 @@ namespace RemoteUpdate
             if (MessageBox.Show(this, "Replace the current server list with the selected file? Unsaved server changes will be lost.",
                 Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             ReplaceServers(imported, options);
+            hasLegacyCredentials = importedLegacyCredentials;
         }
 
         private void ReplaceServers(System.Collections.Generic.List<ImportedServer> imported, string[] options)
@@ -608,6 +659,8 @@ namespace RemoteUpdate
                     CreateNewLine(box, null);
                 }
                 hasUnreadableCredentials = false;
+                serverListLoadFailed = false;
+                ButtonSave.IsEnabled = Global.bDirectoryWritable && !settingsLoadFailed;
                 UpdateServerGridHeight();
                 Worker.TimerUpdateGrid_Tick(GridMainWindow);
             }
@@ -927,7 +980,10 @@ namespace RemoteUpdate
                     Global.TableRuntime.Rows.RemoveAt(last);
                     foreach (var element in GridMainWindow.Children.OfType<FrameworkElement>()
                         .Where(item => item.Name.EndsWith("_" + last.ToString(Global.cultures), StringComparison.Ordinal)).ToArray())
+                    {
+                        originalLeftMargins.Remove(element);
                         GridMainWindow.Children.Remove(element);
+                    }
                     dnsRequests.Remove(last);
                 }
             }
@@ -1186,9 +1242,16 @@ namespace RemoteUpdate
                 return;
             }
             string arguments = Global.TableSettings.Rows[0]["PSWUCommands"].ToString();
-            if (System.Text.RegularExpressions.Regex.IsMatch(arguments, @"(?i)\b(auto|ignore)?reboot\b|\brestart\b"))
+            var parsed = System.Management.Automation.Language.Parser.ParseInput("Install-WindowsUpdate " + arguments,
+                out System.Management.Automation.Language.Token[] tokens,
+                out System.Management.Automation.Language.ParseError[] errors);
+            string[] rebootParameters = { "AutoReboot", "IgnoreReboot", "Reboot" };
+            bool rebootParameter = parsed.FindAll(node => node is System.Management.Automation.Language.CommandParameterAst, true)
+                .Cast<System.Management.Automation.Language.CommandParameterAst>()
+                .Any(parameter => rebootParameters.Any(name => name.StartsWith(parameter.ParameterName, StringComparison.OrdinalIgnoreCase)));
+            if (errors.Length != 0 || rebootParameter || System.Text.RegularExpressions.Regex.IsMatch(arguments, @"(?i)\brestart\b"))
             {
-                MessageBox.Show(this, "Remove reboot arguments from PS WU Commands before starting ordered updates.");
+                MessageBox.Show(this, "Check PS WU Commands for syntax errors and remove reboot arguments before starting ordered updates.");
                 return;
             }
             orderedUpdatesRunning = true;
