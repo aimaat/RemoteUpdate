@@ -61,14 +61,14 @@ namespace RemoteUpdate
                 Tasks.LockAndWriteDataTable(Global.TableRuntime, line, "Ping", "noIP", 100);
                 return;
             }
-            Ping pingSender = new Ping();
+            try
+            {
+            using (Ping pingSender = new Ping())
+            {
             PingOptions options = new PingOptions();
             options.DontFragment = true;
             byte[] buffer = Encoding.ASCII.GetBytes("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
             PingReply reply = pingSender.Send(strTmpIP, 1000, buffer, options);
-            pingSender.Dispose();
-            try
-            {
                 if (reply.Status == IPStatus.Success)
                 {
                     Tasks.LockAndWriteDataTable(Global.TableRuntime, line, "Ping", "true", 100);
@@ -77,6 +77,7 @@ namespace RemoteUpdate
                 {
                     Tasks.LockAndWriteDataTable(Global.TableRuntime, line, "Ping", "false", 100);
                 }
+            }
             }
             catch (PingException ee)
             {
@@ -225,7 +226,10 @@ namespace RemoteUpdate
                 Tasks.WriteLogFile(2, "Update Grid error : " + ee.Message, true);
                 return;
             }
-            Global.TimerUpdateGrid.Start();
+            finally
+            {
+                Global.TimerUpdateGrid.Start();
+            }
         }
     }
 }

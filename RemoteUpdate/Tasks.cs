@@ -18,11 +18,13 @@ namespace RemoteUpdate
 {
     class Tasks
     {
+        private static readonly object LogSync = new object();
         public static string Encrypt(string clearText, string strServername, string EncryptionKey)
         {
             try
             {
                 string strSalt = strServername;
+                if (string.IsNullOrEmpty(strSalt)) throw new ArgumentException("Server name is required.");
                 if (clearText.Length == 0) { return clearText; }
                 //EncryptionKey = System.Net.Dns.GetHostEntry("localhost").HostName + "RemoteUpdateByAIMA" + System.Security.Principal.WindowsIdentity.GetCurrent().Owner.ToString();
                 byte[] clearBytes = Encoding.Unicode.GetBytes(clearText);
@@ -60,6 +62,7 @@ namespace RemoteUpdate
             {
                 string EncryptionKey = Global.strDecryptionPassword;
                 string strSalt = strServername;
+                if (string.IsNullOrEmpty(strSalt)) throw new ArgumentException("Server name is required.");
                 //EncryptionKey = System.Net.Dns.GetHostEntry("localhost").HostName + "RemoteUpdateByAIMA" + System.Security.Principal.WindowsIdentity.GetCurrent().Owner.ToString();
                 cipherText = cipherText.Replace(" ", "+");
                 byte[] cipherBytes = Convert.FromBase64String(cipherText);
@@ -820,9 +823,10 @@ return 'OK'
                     strClassification = "UNKNOWN";
                 }
                 // Write Log Entry
-                using (Global.streamLogFile = File.AppendText(Global.strLogFile))
+                lock (LogSync)
+                using (var logWriter = File.AppendText(Global.strLogFile))
                 {
-                    Global.streamLogFile.WriteLine(System.DateTime.Now.ToString("yyyy.MM.dd_HHmmss", Global.cultures) + Global.stringTab + strClassification + Global.stringTab + strArgument);
+                    logWriter.WriteLine(System.DateTime.Now.ToString("yyyy.MM.dd_HHmmss", Global.cultures) + Global.stringTab + strClassification + Global.stringTab + strArgument);
                 }
             }
         }
